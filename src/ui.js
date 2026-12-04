@@ -21,6 +21,137 @@
 
   const submitForm = $('aoc-submit-form'), ansInput = $('aoc-answer'), submitBtn = $('aoc-submit-btn'), submitMsg = $('aoc-submit-msg');
   const part1Btn = $('aoc-part-1'), part2Btn = $('aoc-part-2');
+  const puzzleBox = $('puzzle-box'), puzzleTitle = $('puzzle-title'), puzzleLink = $('puzzle-link'), puzzleBody = $('puzzle-body');
+
+  // Prevent clicking the external adventofcode.com link from toggling the <details> box.
+  if (puzzleLink) puzzleLink.addEventListener('click', (e) => e.stopPropagation());
+
+  // Escape HTML special characters so untrusted/raw markdown text cannot inject markup.
+  function escapeHtml(text) {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // Convert inline Markdown syntax (`code`, **bold**, and [text](https://...)) into safe HTML.
+  // Escapes HTML first and protects inline code spans so bold/link patterns do not fire inside code.
+  function renderInlineMarkdown(rawText) {
+    const clean = rawText.replace(/\0/g, '');
+    const codeSpans = [];
+    let html = escapeHtml(clean);
+
+    // Extract inline `code` spans into placeholders so nested formatting is preserved verbatim.
+    html = html.replace(/`([^`]+)`/g, (_, snippet) => {
+      const token = `\0CODE_${codeSpans.length}\0`;
+      codeSpans.push(`<code>${snippet}</code>`);
+      return token;
+    });
+
+    // Render external http(s) links only (blocks javascript: or other unsafe protocols).
+    html = html.replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener">$1</a>'
+    );
+
+    // Render **bold** spans (including bold wrapping a `code` placeholder, e.g. **`193050`**).
+    html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+
+    // Restore the inline <code> snippets.
+    return html.replace(/\0CODE_(\d+)\0/g, (_, idx) => codeSpans[Number(idx)]);
+  }
+
+  // Render an Advent of Code puzzle.md document into XSS-safe HTML.
+  // Supports headings (## ...), fenced code blocks (```), bullet lists (- ...), and paragraphs.
+  function renderPuzzleMarkdown(md) {
+    // Normalize line endings and strip the leading <!-- source url --> comment line if present.
+    const normalized = String(md || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/^\s*<!--[\s\S]*?-->\s*\n?/, '')
+      .trim();
+    if (!normalized) return '';
+
+    const lines = normalized.split('\n');
+    const blocks = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      // Skip blank separator lines between blocks.
+      if (!line.trim()) {
+        i++;
+        continue;
+      }
+
+      // Fenced code block: ``` ... ```
+      if (/^```/.test(line)) {
+        const codeLines = [];
+        i++;
+        while (i < lines.length && !/^```/.test(lines[i])) {
+          codeLines.push(lines[i]);
+          i++;
+        }
+        if (i < lines.length) i++; // consume closing fence
+        blocks.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`);
+        continue;
+      }
+
+      // Section heading: ## ...
+      const headingMatch = line.match(/^##\s+(.+)$/);
+      if (headingMatch) {
+        blocks.push(`<h2>${renderInlineMarkdown(headingMatch[1].trim())}</h2>`);
+        i++;
+        continue;
+      }
+
+      // Unordered list: consecutive `- item` lines.
+      if (/^-\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^-\s+/.test(lines[i])) {
+          items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^-\s+/, ''))}</li>`);
+          i++;
+        }
+        blocks.push(`<ul>${items.join('')}</ul>`);
+        continue;
+      }
+
+      // Paragraph: consecutive non-blank text lines until the next block boundary.
+      const paraLines = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^```/.test(lines[i]) &&
+        !/^##\s+/.test(lines[i]) &&
+        !/^-\s+/.test(lines[i])
+      ) {
+        paraLines.push(lines[i]);
+        i++;
+      }
+      blocks.push(`<p>${renderInlineMarkdown(paraLines.join(' '))}</p>`);
+    }
+
+    return blocks.join('\n');
+  }
+
+  // Expose renderer on Orrery namespace so unit checks can verify it directly if needed.
+  O.renderPuzzleMarkdown = renderPuzzleMarkdown;
+
+  // Populate and reveal the collapsible puzzle description panel for the active AoC day.
+  function renderPuzzlePanel(item, puzzleMd) {
+    if (!puzzleBox) return;
+    const heading = item.title ? `Day ${item.day}: ${item.title}` : `Day ${item.day}`;
+    puzzleTitle.textContent = heading;
+    puzzleLink.href = `https://adventofcode.com/${item.year}/day/${item.day}`;
+    const md = (puzzleMd || '').trim();
+    if (md) {
+      puzzleBody.innerHTML = renderPuzzleMarkdown(md);
+    } else {
+      puzzleBody.innerHTML = `<p class="puzzle-locked">Unlocks December ${item.day}, ${item.year} at midnight EST.</p>`;
+    }
+    puzzleBox.hidden = false;
+  }
 
   function setAocPart(part) {
     aocPart = part;
@@ -161,6 +292,7 @@
   function loadExample(ex, autoplay) {
     currentAoc = null;
     submitForm.hidden = true;
+    if (puzzleBox) puzzleBox.hidden = true;
     setSubmitMessage('');
     aocInputs = { example: '', input: '' };
     syncInputPresetButtons();
@@ -194,6 +326,8 @@
     history.replaceState(null, '', '#' + item.id);
     const heading = item.title ? `Day ${item.day}: ${item.title}` : `Day ${item.day}`;
     $('example-note').textContent = `AoC ${item.year} · ${heading}`;
+    // Show the bundled puzzle description (or unlock notice) immediately before live fetches resolve.
+    renderPuzzlePanel(item, item.puzzle);
 
     // Populate immediately from the bundled catalog so Example / Actual input
     // buttons work right away (including on GitHub Pages and file://).
@@ -218,9 +352,16 @@
       fetchOptionalText(`${item.dir}/puzzle.md`),
     ]);
 
+    // Bail out if the user switched to another day or example while fetching.
+    if (currentAoc !== item) return;
+
     // Default to Part 2 if Part 1 is already answered in puzzle.md, otherwise Part 1.
-    const solvedParts = (livePuzzle && livePuzzle.match(/Your puzzle answer was/g) || []).length;
+    const activePuzzle = livePuzzle || item.puzzle || '';
+    const solvedParts = (activePuzzle.match(/Your puzzle answer was/g) || []).length;
     setAocPart(solvedParts >= 1 ? 2 : 1);
+
+    // Re-render the puzzle panel if a fresh live puzzle.md was fetched.
+    if (livePuzzle) renderPuzzlePanel(item, livePuzzle);
 
     code.value = liveSrc || item.src || fallbackSrc;
     aocInputs = {
