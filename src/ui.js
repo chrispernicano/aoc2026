@@ -120,18 +120,12 @@
 
   // ---- examples & Advent of Code catalogs ----
   const nav = $('examples');
-  // Map each Advent of Code year to its catalog <nav> row in index.html.
-  const aocNavs = {
-    2026: $('aoc-2026'),
-    2025: $('aoc-2025'),
-  };
+  // Catalog <nav> row for Advent of Code 2026 days in index.html.
+  const aocNav = $('aoc-2026');
 
-  // Highlight the active button across the Examples and all AoC year rows.
+  // Highlight the active button across the Examples and Advent of Code 2026 rows.
   function markSelected(id) {
-    const buttons = [...nav.children];
-    for (const row of Object.values(aocNavs)) {
-      if (row) buttons.push(...row.children);
-    }
+    const buttons = [...nav.children, ...(aocNav ? aocNav.children : [])];
     for (const b of buttons) {
       b.setAttribute('aria-pressed', String(b.dataset.id === id));
     }
@@ -247,9 +241,9 @@
     nav.appendChild(b);
   });
 
+  // Populate the Advent of Code 2026 day buttons in the catalog row.
   (O.aoc || []).forEach((item) => {
-    const row = aocNavs[item.year];
-    if (!row) return;
+    if (!aocNav) return;
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = item.title ? `Day ${item.day}: ${item.title}` : `Day ${item.day}`;
@@ -259,7 +253,7 @@
       b.title = `Unlocks December ${item.day}, ${item.year}`;
     }
     b.addEventListener('click', () => loadAocDay(item, true));
-    row.appendChild(b);
+    aocNav.appendChild(b);
   });
 
   // ---- output ----
