@@ -12,7 +12,7 @@
 <div class="page">
   <header class="masthead">
     <h1>Orrery</h1>
-    <p class="lede">A language with no loops and no <code>if</code> statements. Code runs when planets come around in their orbits.</p>
+    <p class="lede">A language with no loops or functions. Code runs when planets come around in their orbits.</p>
   </header>
 
   <div class="catalog">
@@ -21,8 +21,12 @@
       <nav class="examples" id="examples" aria-label="Example programs"></nav>
     </div>
     <div class="catalog-row">
+      <span class="label">Advent of Code 2026</span>
+      <nav class="examples aoc-days" id="aoc-2026" aria-label="Advent of Code 2026 days"></nav>
+    </div>
+    <div class="catalog-row">
       <span class="label">Advent of Code 2025</span>
-      <nav class="examples aoc-days" id="aoc-days" aria-label="Advent of Code 2025 days"></nav>
+      <nav class="examples aoc-days" id="aoc-2025" aria-label="Advent of Code 2025 days"></nav>
     </div>
   </div>
 
@@ -107,7 +111,9 @@ say "hi" if cond       -- guard any line</pre></div>
 comet                  -- this tick's line
 digits of "L68"        -- 68
 comet begins "L"       -- true or false
-"11-22" after "-"      -- "22"</pre></div>
+"11-22" after "-"      -- "22"
+length of "abc"        -- 3
+"abc" at 1             -- "b"</pre></div>
       <div><h3>Rules</h3>
         <p>A planet rises on every tick its orbit divides. Bodies read every planet's mass from the previous tick. Dividing by zero makes a black hole that swallows the planet.</p></div>
     </div>

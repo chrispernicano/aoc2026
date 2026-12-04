@@ -6,7 +6,8 @@
   const code = $('code'), gutter = $('gutter'), out = $('output'), errBox = $('error');
   const runBtn = $('run'), stepBtn = $('step'), resetBtn = $('reset'), speed = $('speed');
   const presetsBox = $('input-presets'), exPresetBtn = $('use-example'), inPresetBtn = $('use-input');
-  const MAX_TICKS = 100000, MAX_LINES = 2000;
+  // Allow up to 2M ticks for Skip-to-end on larger puzzles (e.g. 2026 Day 3).
+  const MAX_TICKS = 2000000, MAX_LINES = 2000;
 
   let run = null, lastEv = null, playing = false, phase = 0, lastFrame = 0, errLine = 0;
   // Holds the active AoC catalog item (or null when viewing a standard example)
@@ -119,11 +120,19 @@
 
   // ---- examples & Advent of Code catalogs ----
   const nav = $('examples');
-  const aocNav = $('aoc-days');
+  // Map each Advent of Code year to its catalog <nav> row in index.html.
+  const aocNavs = {
+    2026: $('aoc-2026'),
+    2025: $('aoc-2025'),
+  };
 
-  // Highlight the active button across both the Examples and AoC rows.
+  // Highlight the active button across the Examples and all AoC year rows.
   function markSelected(id) {
-    for (const b of [...nav.children, ...aocNav.children]) {
+    const buttons = [...nav.children];
+    for (const row of Object.values(aocNavs)) {
+      if (row) buttons.push(...row.children);
+    }
+    for (const b of buttons) {
       b.setAttribute('aria-pressed', String(b.dataset.id === id));
     }
   }
@@ -181,7 +190,7 @@
   }
 
   // Load an Advent of Code day: fetches live `solution.orr`, `example.txt`, and `input.txt`
-  // from `aoc/2025/dayXX/`, falling back to any bundled properties on the catalog item.
+  // from `aoc/<year>/dayXX/`, falling back to any bundled properties on the catalog item.
   async function loadAocDay(item, autoplay) {
     currentAoc = item;
     submitForm.hidden = false;
@@ -189,11 +198,15 @@
     ansInput.value = '';
     markSelected(item.id);
     history.replaceState(null, '', '#' + item.id);
-    $('example-note').textContent = `AoC ${item.year} · Day ${item.day}: ${item.title}`;
+    const heading = item.title ? `Day ${item.day}: ${item.title}` : `Day ${item.day}`;
+    $('example-note').textContent = `AoC ${item.year} · ${heading}`;
 
     // Populate immediately from the bundled catalog so Example / Actual input
     // buttons work right away (including on GitHub Pages and file://).
-    code.value = item.src || '';
+    const fallbackSrc = item.unlocked
+      ? `-- ${item.dir}/solution.orr not found`
+      : `-- Advent of Code ${item.year}, day ${item.day}\n-- Unlocks December ${item.day}, ${item.year} at midnight EST.\n\nsky from 1 to 1\nplanet waiting orbits 1 { say "unlocks Dec ${item.day}, ${item.year}" }\n`;
+    code.value = item.src || fallbackSrc;
     aocInputs = {
       example: item.example || '',
       input: item.input || '',
@@ -215,7 +228,7 @@
     const solvedParts = (livePuzzle && livePuzzle.match(/Your puzzle answer was/g) || []).length;
     setAocPart(solvedParts >= 1 ? 2 : 1);
 
-    code.value = liveSrc || item.src || `-- ${item.dir}/solution.orr not found`;
+    code.value = liveSrc || item.src || fallbackSrc;
     aocInputs = {
       example: liveExample || item.example || '',
       input: liveInput || item.input || '',
@@ -235,12 +248,18 @@
   });
 
   (O.aoc || []).forEach((item) => {
+    const row = aocNavs[item.year];
+    if (!row) return;
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = `Day ${item.day}: ${item.title}`;
+    b.textContent = item.title ? `Day ${item.day}: ${item.title}` : `Day ${item.day}`;
     b.dataset.id = item.id;
+    if (!item.unlocked) {
+      b.className = 'upcoming';
+      b.title = `Unlocks December ${item.day}, ${item.year}`;
+    }
     b.addEventListener('click', () => loadAocDay(item, true));
-    aocNav.appendChild(b);
+    row.appendChild(b);
   });
 
   // ---- output ----
