@@ -1,0 +1,102 @@
+-- AoC 2026 day 4: Perilous Pier
+-- Part 1: sum the shortest repeating instruction period `p >= 1` for each barcode line.
+-- Part 2: concatenate all lines into one giant barcode and find its shortest period `p`.
+--
+-- Both parts run through the exact same period-finding state machine:
+--   A period `p` is valid for a barcode of length `len` iff every residue class
+--   `r = 0..p-1` contains at most one distinct non-`?` color at `r, r+p, r+2p, ...`.
+--
+-- Phase 1 (ticks 1..comets):
+--   Build `queue` (all lines separated by `/`) and `giant` (all lines concatenated).
+-- Tick comets + 1:
+--   Append `{giant}/` to the tail of `queue` as one final barcode to solve after
+--   the `comets` individual lines (`left` counts down the Part 1 lines).
+-- Phase 2 (ticks comets + 2..forever):
+--   Pop barcodes from the front of `queue` (indices `0..len-1`). While `left > 0`,
+--   each winning period `p` adds to `part1`; when `left == 0`, the winning period
+--   of `giant` is saved to `part2` and the sky collapses.
+
+sky from 1 to forever
+
+-- All input lines concatenated with no newlines (for Part 2).
+planet giant orbits 1 mass "" {
+  "{giant}{comet}" if tick <= comets else giant
+}
+
+-- Remaining barcodes to check, each terminated by `/`.
+-- At tick `comets + 1`, `giant` is appended as the final entry in the queue.
+planet queue orbits 1 mass "" {
+  "{queue}{comet}/" if tick <= comets
+    else "{queue}{giant}/" if tick == comets + 1
+    else queue after "/" if tick > comets + 1 and queue != "" and not (queue at i != "?" and seen != "" and queue at i != seen) and i + p >= len and r + 1 == p
+    else queue
+}
+
+-- How many Part 1 lines remain before reaching `giant` at the tail of `queue`.
+planet left orbits 1 mass 0 {
+  comets if tick == comets + 1
+    else left - 1 if tick > comets + 1 and queue != "" and left > 0 and not (queue at i != "?" and seen != "" and queue at i != seen) and i + p >= len and r + 1 == p
+    else left
+}
+
+-- Length of the barcode currently at the front of `queue`.
+planet len orbits 1 mass 0 {
+  length of queue - length of (queue after "/") - 1 if tick == comets + 1 and queue != ""
+    else (length of (queue after "/") - length of ((queue after "/") after "/") - 1 if queue after "/" != "" else 0) if tick > comets + 1 and queue != "" and not (queue at i != "?" and seen != "" and queue at i != seen) and i + p >= len and r + 1 == p
+    else len
+}
+
+-- Candidate period `p >= 1` currently being tested on the front barcode.
+planet p orbits 1 mass 1 {
+  1 if tick <= comets + 1
+    else p + 1 if queue != "" and queue at i != "?" and seen != "" and queue at i != seen
+    else 1 if queue != "" and i + p >= len and r + 1 == p
+    else p
+}
+
+-- Current residue class `r` in `0..p-1`.
+planet r orbits 1 mass 0 {
+  0 if tick <= comets + 1
+    else 0 if queue != "" and queue at i != "?" and seen != "" and queue at i != seen
+    else 0 if queue != "" and i + p >= len and r + 1 == p
+    else r + 1 if queue != "" and i + p >= len
+    else r
+}
+
+-- Current character index `i` inside residue class `r` (`r, r+p, r+2p, ...`).
+planet i orbits 1 mass 0 {
+  0 if tick <= comets + 1
+    else 0 if queue != "" and queue at i != "?" and seen != "" and queue at i != seen
+    else 0 if queue != "" and i + p >= len and r + 1 == p
+    else r + 1 if queue != "" and i + p >= len
+    else i + p if queue != ""
+    else i
+}
+
+-- First non-`?` color encountered in the current residue class `r`.
+planet seen orbits 1 mass "" {
+  "" if tick <= comets + 1
+    else "" if queue != "" and queue at i != "?" and seen != "" and queue at i != seen
+    else "" if queue != "" and i + p >= len
+    else queue at i if queue != "" and seen == "" and queue at i != "?"
+    else seen
+}
+
+-- Part 1: sum of minimum periods across all individual barcode lines.
+planet part1 orbits 1 mass 0 {
+  part1 + p if tick > comets + 1 and queue != "" and left > 0 and not (queue at i != "?" and seen != "" and queue at i != seen) and i + p >= len and r + 1 == p
+    else part1
+}
+
+-- Part 2: minimum period of the concatenated giant barcode (`left == 0`).
+planet part2 orbits 1 mass 0 {
+  p if tick > comets + 1 and queue != "" and left == 0 and not (queue at i != "?" and seen != "" and queue at i != seen) and i + p >= len and r + 1 == p
+    else part2
+}
+
+-- Print both answers once `queue` (including `giant`) is completely empty.
+planet pier orbits 1 {
+  say "part 1: {part1}" if tick > comets + 1 and queue == ""
+  say "part 2: {part2}" if tick > comets + 1 and queue == ""
+  collapse if tick > comets + 1 and queue == ""
+}

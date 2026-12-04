@@ -6,13 +6,15 @@
   const code = $('code'), gutter = $('gutter'), out = $('output'), errBox = $('error');
   const runBtn = $('run'), stepBtn = $('step'), resetBtn = $('reset'), speed = $('speed');
   const presetsBox = $('input-presets'), exPresetBtn = $('use-example'), inPresetBtn = $('use-input');
-  const MAX_TICKS = 100000, MAX_LINES = 2000;
+  // Allow up to 2M ticks for Skip-to-end on larger puzzles (e.g. 2026 Day 3).
+  const MAX_TICKS = 2000000, MAX_LINES = 2000;
 
   let run = null, lastEv = null, playing = false, phase = 0, lastFrame = 0, errLine = 0;
   // Holds the active AoC catalog item (or null when viewing a standard example)
   // and its fetched `{ example, input }` texts.
   let currentAoc = null;
   let aocInputs = { example: '', input: '' };
+  let preferredInputMode = 'example';
   let aocPart = 1;
   // Stores the latest detected answers from program output (`part 1: ...`, `part 2: ...`).
   let detectedAnswers = { 1: '', 2: '' };
@@ -118,34 +120,43 @@
 
   // ---- examples & Advent of Code catalogs ----
   const nav = $('examples');
-  const aocNav = $('aoc-days');
+  // Catalog <nav> row for Advent of Code 2026 days in index.html.
+  const aocNav = $('aoc-2026');
 
-  // Highlight the active button across both the Examples and AoC rows.
+  // Highlight the active button across the Examples and Advent of Code 2026 rows.
   function markSelected(id) {
-    for (const b of [...nav.children, ...aocNav.children]) {
+    const buttons = [...nav.children, ...(aocNav ? aocNav.children : [])];
+    for (const b of buttons) {
       b.setAttribute('aria-pressed', String(b.dataset.id === id));
     }
   }
 
-  // Show/hide the Example vs Puzzle Input toggle buttons for AoC days.
+  // Update the Example input vs Actual input toggle buttons.
   function syncInputPresetButtons() {
-    const hasEx = Boolean(aocInputs.example);
-    const hasIn = Boolean(aocInputs.input);
-    presetsBox.hidden = !hasEx && !hasIn;
-    exPresetBtn.hidden = !hasEx;
-    inPresetBtn.hidden = !hasIn;
-    exPresetBtn.setAttribute('aria-pressed', String(hasEx && input.value === aocInputs.example));
-    inPresetBtn.setAttribute('aria-pressed', String(hasIn && input.value === aocInputs.input));
+    const fallback = (O.aoc && O.aoc[0]) || { example: '', input: '' };
+    const exText = aocInputs.example || fallback.example || '';
+    const inText = aocInputs.input || fallback.input || '';
+    exPresetBtn.disabled = !exText;
+    inPresetBtn.disabled = !inText;
+    exPresetBtn.setAttribute('aria-pressed', String(Boolean(currentAoc && exText && input.value === exText)));
+    inPresetBtn.setAttribute('aria-pressed', String(Boolean(currentAoc && inText && input.value === inText)));
   }
 
-  function applyInputPreset(text, autoplay) {
+  function applyInputPreset(mode, autoplay) {
+    preferredInputMode = mode;
+    // If the user clicks Example/Actual input while on a non-AoC example, switch to Day 1 first.
+    if (!currentAoc && O.aoc && O.aoc.length) {
+      loadAocDay(O.aoc[0], autoplay);
+      return;
+    }
+    const text = mode === 'input' ? aocInputs.input : aocInputs.example;
     input.value = text;
     syncInputPresetButtons();
     stop(); run = null; lastEv = null; setError(null); clearOutput(); draw();
     if (autoplay) start();
   }
-  exPresetBtn.addEventListener('click', () => applyInputPreset(aocInputs.example, true));
-  inPresetBtn.addEventListener('click', () => applyInputPreset(aocInputs.input, true));
+  exPresetBtn.addEventListener('click', () => applyInputPreset('example', true));
+  inPresetBtn.addEventListener('click', () => applyInputPreset('input', true));
 
   function loadExample(ex, autoplay) {
     currentAoc = null;
@@ -173,7 +184,7 @@
   }
 
   // Load an Advent of Code day: fetches live `solution.orr`, `example.txt`, and `input.txt`
-  // from `aoc/2025/dayXX/`, falling back to any bundled properties on the catalog item.
+  // from `aoc/<year>/dayXX/`, falling back to any bundled properties on the catalog item.
   async function loadAocDay(item, autoplay) {
     currentAoc = item;
     submitForm.hidden = false;
@@ -181,16 +192,23 @@
     ansInput.value = '';
     markSelected(item.id);
     history.replaceState(null, '', '#' + item.id);
-    $('example-note').textContent = `AoC ${item.year} · Day ${item.day}: ${item.title}`;
+    const heading = item.title ? `Day ${item.day}: ${item.title}` : `Day ${item.day}`;
+    $('example-note').textContent = `AoC ${item.year} · ${heading}`;
 
-    // Populate immediately from the bundled catalog so Example / Puzzle input
-    // buttons appear right away (including on GitHub Pages and file://).
-    code.value = item.src || '';
+    // Populate immediately from the bundled catalog so Example / Actual input
+    // buttons work right away (including on GitHub Pages and file://).
+    const fallbackSrc = item.unlocked
+      ? `-- ${item.dir}/solution.orr not found`
+      : `-- Advent of Code ${item.year}, day ${item.day}\n-- Unlocks December ${item.day}, ${item.year} at midnight EST.\n\nsky from 1 to 1\nplanet waiting orbits 1 { say "unlocks Dec ${item.day}, ${item.year}" }\n`;
+    code.value = item.src || fallbackSrc;
     aocInputs = {
       example: item.example || '',
       input: item.input || '',
     };
-    input.value = aocInputs.example || aocInputs.input;
+    const pickInput = () => (preferredInputMode === 'input'
+      ? (aocInputs.input || aocInputs.example)
+      : (aocInputs.example || aocInputs.input));
+    input.value = pickInput();
     syncInputPresetButtons();
 
     const [liveSrc, liveExample, liveInput, livePuzzle] = await Promise.all([
@@ -204,14 +222,12 @@
     const solvedParts = (livePuzzle && livePuzzle.match(/Your puzzle answer was/g) || []).length;
     setAocPart(solvedParts >= 1 ? 2 : 1);
 
-    code.value = liveSrc || item.src || `-- ${item.dir}/solution.orr not found`;
+    code.value = liveSrc || item.src || fallbackSrc;
     aocInputs = {
       example: liveExample || item.example || '',
       input: liveInput || item.input || '',
     };
-    // Prefer `example.txt` by default so the orbital visualization is quick to watch,
-    // falling back to `input.txt` when no example file is present.
-    input.value = aocInputs.example || aocInputs.input;
+    input.value = pickInput();
     syncInputPresetButtons();
 
     stop(); run = null; lastEv = null; setError(null); clearOutput(); paintGutter(); draw();
@@ -225,11 +241,17 @@
     nav.appendChild(b);
   });
 
+  // Populate the Advent of Code 2026 day buttons in the catalog row.
   (O.aoc || []).forEach((item) => {
+    if (!aocNav) return;
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = `Day ${item.day}: ${item.title}`;
+    b.textContent = item.title ? `Day ${item.day}: ${item.title}` : `Day ${item.day}`;
     b.dataset.id = item.id;
+    if (!item.unlocked) {
+      b.className = 'upcoming';
+      b.title = `Unlocks December ${item.day}, ${item.year}`;
+    }
     b.addEventListener('click', () => loadAocDay(item, true));
     aocNav.appendChild(b);
   });

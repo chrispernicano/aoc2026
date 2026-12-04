@@ -34,6 +34,7 @@
         const m = O.format(evaluate(e.e, env)).match(/[0-9]+/);
         return m ? Number(m[0]) : 0;
       }
+      case 'length': return O.format(evaluate(e.e, env)).length;
       case 'var': return env.read(e.name, e.line);
       case 'str': return e.parts.map((p) => (typeof p === 'string' ? p : O.format(evaluate(p, env)))).join('');
       case 'not': return !evaluate(e.e, env);
@@ -47,6 +48,12 @@
           const s = O.format(evaluate(e.l, env)), sub = O.format(evaluate(e.r, env));
           const i = s.indexOf(sub);
           return i < 0 ? '' : s.slice(i + sub.length);
+        }
+        if (e.o === 'at') {
+          // 0-based character lookup; out-of-range indices yield "" so comparisons fail safely.
+          const s = O.format(evaluate(e.l, env));
+          const i = Math.trunc(num(evaluate(e.r, env), 'at', e.line));
+          return i >= 0 && i < s.length ? s[i] : '';
         }
         const l = evaluate(e.l, env), r = evaluate(e.r, env);
         switch (e.o) {

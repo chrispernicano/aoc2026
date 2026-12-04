@@ -1,0 +1,76 @@
+-- AoC 2026 day 2: Fulminating Farmland
+-- Waypoints repeat every 6 steps in rainbow order:
+--   r = 0, o = 1, y = 2, g = 3, b = 4, v = 5
+-- The robot starts on `r` (position 0) and always advances 1..6 steps to the
+-- next waypoint matching each instruction letter in the program string.
+--
+-- Part 1: follow the instructions in order and sum `((target - pos - 1) % 6) + 1`.
+-- Part 2: always picking the furthest remaining color visits colors in reverse
+--   rainbow order (all r, then v, b, g, y, o). Every step except the transitions
+--   moves 6, and the transition losses telescope cleanly to `6 - low`, where
+--   `low` is the smallest non-zero color index (1..5) present (or 6 if only `r`).
+--   So the optimal rearranged distance is simply `6 * steps - 6 + low`.
+
+sky from 1 to forever
+
+-- Unprocessed suffix of the robot's program string.
+-- Because each branch checks `rem begins "<c>"`, `rem after "<c>"` strips
+-- exactly the first character.
+planet rem orbits 1 mass "" {
+  comet if tick == 1
+    else rem after "r" if rem begins "r"
+    else rem after "o" if rem begins "o"
+    else rem after "y" if rem begins "y"
+    else rem after "g" if rem begins "g"
+    else rem after "b" if rem begins "b"
+    else rem after "v" if rem begins "v"
+    else ""
+}
+
+-- Current color index (0..5) for Part 1, starting on red (0).
+planet pos orbits 1 mass 0 {
+  0 if tick == 1
+    else 0 if rem begins "r"
+    else 1 if rem begins "o"
+    else 2 if rem begins "y"
+    else 3 if rem begins "g"
+    else 4 if rem begins "b"
+    else 5 if rem begins "v"
+    else pos
+}
+
+-- Part 1 cumulative distance. Moving from `pos` to `target` in 1..6 steps is
+-- `((target - pos - 1) % 6) + 1` (since Orrery's `%` is always non-negative).
+planet dist orbits 1 mass 0 {
+  dist if tick == 1 or rem == ""
+    else dist + (0 - pos - 1) % 6 + 1 if rem begins "r"
+    else dist + (1 - pos - 1) % 6 + 1 if rem begins "o"
+    else dist + (2 - pos - 1) % 6 + 1 if rem begins "y"
+    else dist + (3 - pos - 1) % 6 + 1 if rem begins "g"
+    else dist + (4 - pos - 1) % 6 + 1 if rem begins "b"
+    else dist + (5 - pos - 1) % 6 + 1 if rem begins "v"
+    else dist
+}
+
+-- Part 2: total instruction count.
+planet steps orbits 1 mass 0 {
+  steps + 1 if tick > 1 and rem != "" else steps
+}
+
+-- Part 2: smallest non-zero color index seen (o=1..v=5), defaulting to 6 (only r).
+planet low orbits 1 mass 6 {
+  low if tick == 1 or rem == ""
+    else 1 if rem begins "o" and 1 < low
+    else 2 if rem begins "y" and 2 < low
+    else 3 if rem begins "g" and 3 < low
+    else 4 if rem begins "b" and 4 < low
+    else 5 if rem begins "v" and 5 < low
+    else low
+}
+
+-- Print both answers and stop once every instruction has been consumed.
+planet farm orbits 1 {
+  say "part 1: {dist}" if tick > 1 and rem == ""
+  say "part 2: {6 * steps - 6 + low if steps > 0 else 0}" if tick > 1 and rem == ""
+  collapse if tick > 1 and rem == ""
+}

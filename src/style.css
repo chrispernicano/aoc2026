@@ -50,7 +50,8 @@ code, pre { font-family: var(--mono); }
 .catalog-row > .label { min-width: 145px; }
 .examples { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
 .examples button { border-radius: 999px; font-size: 0.82rem; padding: 4px 12px; }
-.examples button[aria-pressed="true"], .chip[aria-pressed="true"] { background: var(--brass); border-color: var(--brass); color: var(--panel); }
+.examples button.upcoming { opacity: 0.6; border-style: dashed; }
+.examples button[aria-pressed="true"], .chip[aria-pressed="true"] { background: var(--brass); border-color: var(--brass); color: var(--panel); opacity: 1; border-style: solid; }
 .chip { border-radius: 999px; font-size: 0.75rem; padding: 2px 10px; }
 .input-presets { display: flex; gap: 6px; align-items: center; }
 

@@ -1,0 +1,75 @@
+-- AoC 2026 day 3: Foggy Forest
+-- Part 1: count grid-aligned squares whose four corners are trees (`#`).
+-- Part 2: count squares at *any* rotation whose four corners are trees (`#`).
+--
+-- Geometry (1-to-1 bijection with zero overcounting):
+--   Every square has a unique top-most corner A = (r1, c1) (breaking horizontal
+--   ties by left-most). Let B = (r2, c2) be the adjacent corner with dr = r2 - r1 >= 0
+--   and dc = c2 - c1 > 0. Rotating edge (dr, dc) 90 degrees clockwise gives
+--   (dc, -dr), so the remaining two corners are:
+--     D = (r1 + dc, c1 - dr)
+--     C = (r2 + dc, c2 - dr)
+--   Both D and C are in bounds iff `c1 - dr >= 0` (i.e. `r2 <= r1 + c1`) and
+--   `r2 + dc < comets`. Axis-aligned squares are simply the `dr == 0` subset.
+--
+-- Phase 1 (ticks 1..comets):
+--   Flatten all rows into `grid` of width `w` so `(r, c)` is `grid at (r * w + c)`.
+--
+-- Phase 2 (ticks comets + 1..forever):
+--   `rem1` and `rem2` hold the suffixes of `grid + "$"` right after trees A and B
+--   respectively, so flat index is `total - length of rem`. Checking `(A, B)` uses
+--   only `length of` and `grid at` (no string slicing); only `rem2` slices once per
+--   tick to jump to the next `#`. When B passes row `r1 + c1` or `comets - 2`,
+--   `rem1` advances to the next `#` and `rem2` resets right after it.
+
+sky from 1 to forever
+
+-- Width of one grid row, captured on the first tick.
+planet w orbits 1 mass 0 {
+  length of comet if tick == 1 else w
+}
+
+-- Entire grid flattened row-by-row into one string.
+planet grid orbits 1 mass "" {
+  "{grid}{comet}" if tick <= comets else grid
+}
+
+-- Total cells in the grid (`w * comets`), latched at tick `comets + 1`.
+planet total orbits 1 mass 0 {
+  length of grid if tick == comets + 1 else total
+}
+
+-- Suffix of `grid + "$"` right after the current top-most tree A.
+planet rem1 orbits 1 mass "" {
+  "{grid}$" after "#" if tick == comets + 1
+    else rem1 after "#" if tick > comets + 1 and rem1 != "" and (rem2 == "" or total - length of rem2 >= (comets - 1) * w or total - length of rem2 >= ((total - length of rem1 - (total - length of rem1) % w) / w + (total - length of rem1) % w + 1) * w)
+    else rem1
+}
+
+-- Suffix of `grid + "$"` right after the current adjacent tree B.
+planet rem2 orbits 1 mass "" {
+  ("{grid}$" after "#") after "#" if tick == comets + 1
+    else (rem1 after "#") after "#" if tick > comets + 1 and rem1 != "" and (rem2 == "" or total - length of rem2 >= (comets - 1) * w or total - length of rem2 >= ((total - length of rem1 - (total - length of rem1) % w) / w + (total - length of rem1) % w + 1) * w)
+    else rem2 after "#" if tick > comets + 1 and rem1 != ""
+    else rem2
+}
+
+-- Part 1: axis-aligned squares (`r1 == r2`, so `dr == 0` and `dc = idx2 - idx1`).
+planet part1 orbits 1 mass 0 {
+  part1 + 1 if tick > comets + 1 and rem1 != "" and rem2 != "" and total - length of rem2 < (comets - 1) * w and length of rem1 - length of rem2 < w - (total - length of rem1) % w and grid at (total - length of rem1 + (length of rem1 - length of rem2) * w) == "#" and grid at (total - length of rem2 + (length of rem1 - length of rem2) * w) == "#"
+    else part1
+}
+
+-- Part 2: all squares at any rotation (including axis-aligned).
+-- Checks `dc > 0`, `c1 >= dr`, `r2 + dc < comets`, and trees at D and C.
+planet part2 orbits 1 mass 0 {
+  part2 + 1 if tick > comets + 1 and rem1 != "" and rem2 != "" and total - length of rem2 < (comets - 1) * w and (total - length of rem2) % w > (total - length of rem1) % w and total - length of rem2 < ((total - length of rem1 - (total - length of rem1) % w) / w + (total - length of rem1) % w + 1) * w and ((total - length of rem2) - (total - length of rem2) % w) / w + (total - length of rem2) % w - (total - length of rem1) % w < comets and grid at ((((total - length of rem1) - (total - length of rem1) % w) / w + (total - length of rem2) % w - (total - length of rem1) % w) * w + (total - length of rem1) % w - (((total - length of rem2) - (total - length of rem2) % w) / w - ((total - length of rem1) - (total - length of rem1) % w) / w)) == "#" and grid at ((((total - length of rem2) - (total - length of rem2) % w) / w + (total - length of rem2) % w - (total - length of rem1) % w) * w + (total - length of rem2) % w - (((total - length of rem2) - (total - length of rem2) % w) / w - ((total - length of rem1) - (total - length of rem1) % w) / w)) == "#"
+    else part2
+}
+
+-- Print both answers once `rem1` reaches the bottom row (no squares can start there).
+planet forest orbits 1 {
+  say "part 1: {part1}" if tick > comets + 1 and (rem1 == "" or total - length of rem1 >= (comets - 1) * w)
+  say "part 2: {part2}" if tick > comets + 1 and (rem1 == "" or total - length of rem1 >= (comets - 1) * w)
+  collapse if tick > comets + 1 and (rem1 == "" or total - length of rem1 >= (comets - 1) * w)
+}
