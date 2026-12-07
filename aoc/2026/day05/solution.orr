@@ -1,0 +1,188 @@
+-- AoC 2026 Day 5: Rhythmic Factory (Parts 1 & 2)
+--
+-- Single breadth-first search from 0 over the fancy microwave's buttons,
+-- capped at 4 digits (values 0..9999; Part 1 inputs stay well under 9999
+-- within 3 presses, and Part 2 enforces the 4-digit screen limit):
+--   - Part 1 accumulates distinct values first discovered at depth <= 3
+--     (expanded from depths 0, 1, 2).
+--   - Part 2 continues the same BFS until no new 4-digit values are reachable.
+--
+-- To run at 1 button transition per tick without stalling, the solver is a
+-- 4-stage pipeline that only flushes at the boundary between BFS layers:
+--   Stage 1 (Fetch):   `cur`, `brem`, `front`, `depth` -> `op`, `argA`, `argB`, `val`, `valD`
+--   Stage 2 (Execute): applies the button in 1 tick -> `cand`, `candOk`, `candD`
+--     - `[oct]` uses direct base-8 digit extraction for `val < 4096` (else > 9999).
+--     - `[A->B]` uses direct 4-digit arithmetic replacement for single-digit `A, B`.
+--   Stage 3 (Dedupe):  checks `cand <= 9999` against 10 visited-set buckets
+--     `s0..s9` sharded by `cand % 10` (each ending in ",|" so `s after ",v,"`
+--     is non-empty iff `v` was seen) -> `newCand`, `newD`
+--   Stage 4 (Commit):  appends `newCand` to `nextf` and adds to `part1` / `part2`.
+
+sky from 1 to forever
+
+-- Capture the single-line button list on tick 1.
+planet btns orbits 1 mass "" {
+  comet if tick == 1 else btns
+}
+
+-- Current BFS depth (number of presses needed to reach `cur` and `front`).
+planet depth orbits 1 mass 0 {
+  depth + 1 if tick > 1 and brem == "" and op == 0 and candOk == 0 and newCand < 0 and front == "" and nextf != ""
+    else depth
+}
+
+-- Queue of values to expand at the current BFS depth, each terminated by ",".
+planet front orbits 1 mass "0," {
+  front if tick == 1
+    else front after "," if brem != "" and brem after "[" == "" and front != ""
+    else front after "," if brem == "" and op == 0 and candOk == 0 and newCand < 0 and front != ""
+    else nextf if brem == "" and op == 0 and candOk == 0 and newCand < 0 and front == "" and nextf != ""
+    else front
+}
+
+-- Queue of newly discovered values for the next BFS depth.
+planet nextf orbits 1 mass "" {
+  "" if tick > 1 and brem == "" and op == 0 and candOk == 0 and newCand < 0 and front == "" and nextf != ""
+    else "{nextf}{newCand}," if newCand >= 0
+    else nextf
+}
+
+-- Current display value being expanded across every button in `btns`.
+planet cur orbits 1 mass 0 {
+  cur if tick == 1
+    else digits of front if brem != "" and brem after "[" == "" and front != ""
+    else digits of front if brem == "" and op == 0 and candOk == 0 and newCand < 0 and front != ""
+    else cur
+}
+
+-- Remaining button slice for `cur`; each button starts right after "[".
+planet brem orbits 1 mass "" {
+  "" if tick == 1
+    else brem after "[" if brem != "" and brem after "[" != ""
+    else btns after "[" if brem != "" and front != ""
+    else "" if brem != ""
+    else btns after "[" if op == 0 and candOk == 0 and newCand < 0 and front != ""
+    else ""
+}
+
+-- Stage 1 -> 2: opcode (0=idle, 1=bksp, 2=mul, 3=div, 4=oct, 5=replace, 6=append).
+planet op orbits 1 mass 0 {
+  0 if brem == ""
+    else 1 if brem begins "bksp]"
+    else 2 if brem begins "*"
+    else 3 if brem begins "/"
+    else 4 if brem begins "oct]"
+    else 5 if length of (brem after "->") > length of (brem after "]")
+    else 6
+}
+
+-- Stage 1 -> 2: first numeric argument `A` of the active button.
+planet argA orbits 1 mass 0 {
+  digits of brem if brem != "" else 0
+}
+
+-- Stage 1 -> 2: second numeric argument `B` (only used by `[A->B]`).
+planet argB orbits 1 mass 0 {
+  digits of (brem after "->") if brem != "" and length of (brem after "->") > length of (brem after "]")
+    else 0
+}
+
+-- Stage 1 -> 2: display value and BFS depth paired with `op`.
+planet val orbits 1 mass 0 {
+  cur if brem != "" else val
+}
+
+planet valD orbits 1 mass 0 {
+  depth if brem != "" else valD
+}
+
+-- Stage 2 -> 3: candidate display value produced by applying `op` to `val`.
+-- Values > 9999 are discarded in Stage 3 (safety cap for 4-digit screen).
+planet cand orbits 1 mass 0 {
+  (val - val % 10) / 10 if op == 1
+    else val * argA if op == 2
+    else (val - val % argA) / argA if op == 3
+    else (10000 if val >= 4096 else ((val - val % 512) / 512) * 1000 + (((val - val % 64) / 64) % 8) * 100 + (((val - val % 8) / 8) % 8) * 10 + val % 8) if op == 4
+    else (0 if val < 1000 else (argB if (val - val % 1000) / 1000 == argA else (val - val % 1000) / 1000)) * 1000 + (0 if val < 100 else (argB if ((val - val % 100) / 100) % 10 == argA else ((val - val % 100) / 100) % 10)) * 100 + (0 if val < 10 else (argB if ((val - val % 10) / 10) % 10 == argA else ((val - val % 10) / 10) % 10)) * 10 + (argB if val % 10 == argA else val % 10) if op == 5
+    else (argA if val == 0 else digits of "{val}{argA}") if op == 6
+    else 0
+}
+
+-- Stage 2 -> 3: 1 when `cand` holds a valid transition result, else 0.
+planet candOk orbits 1 mass 0 {
+  1 if op > 0 else 0
+}
+
+planet candD orbits 1 mass 0 {
+  valD if op > 0 else candD
+}
+
+-- Stage 3: visited-value buckets sharded by `cand % 10` for fast O(N/10) lookup.
+-- Each bucket ends with ",|" so `bucket after ",v,"` is non-empty iff `v` is present.
+-- Initial state 0 starts in `s0`.
+planet s0 orbits 1 mass ",0,|" {
+  ",{cand}{s0}" if candOk == 1 and cand <= 9999 and cand % 10 == 0 and s0 after ",{cand}," == "" else s0
+}
+planet s1 orbits 1 mass ",|" {
+  ",{cand}{s1}" if candOk == 1 and cand <= 9999 and cand % 10 == 1 and s1 after ",{cand}," == "" else s1
+}
+planet s2 orbits 1 mass ",|" {
+  ",{cand}{s2}" if candOk == 1 and cand <= 9999 and cand % 10 == 2 and s2 after ",{cand}," == "" else s2
+}
+planet s3 orbits 1 mass ",|" {
+  ",{cand}{s3}" if candOk == 1 and cand <= 9999 and cand % 10 == 3 and s3 after ",{cand}," == "" else s3
+}
+planet s4 orbits 1 mass ",|" {
+  ",{cand}{s4}" if candOk == 1 and cand <= 9999 and cand % 10 == 4 and s4 after ",{cand}," == "" else s4
+}
+planet s5 orbits 1 mass ",|" {
+  ",{cand}{s5}" if candOk == 1 and cand <= 9999 and cand % 10 == 5 and s5 after ",{cand}," == "" else s5
+}
+planet s6 orbits 1 mass ",|" {
+  ",{cand}{s6}" if candOk == 1 and cand <= 9999 and cand % 10 == 6 and s6 after ",{cand}," == "" else s6
+}
+planet s7 orbits 1 mass ",|" {
+  ",{cand}{s7}" if candOk == 1 and cand <= 9999 and cand % 10 == 7 and s7 after ",{cand}," == "" else s7
+}
+planet s8 orbits 1 mass ",|" {
+  ",{cand}{s8}" if candOk == 1 and cand <= 9999 and cand % 10 == 8 and s8 after ",{cand}," == "" else s8
+}
+planet s9 orbits 1 mass ",|" {
+  ",{cand}{s9}" if candOk == 1 and cand <= 9999 and cand % 10 == 9 and s9 after ",{cand}," == "" else s9
+}
+
+-- Stage 3 -> 4: holds `cand` if it is within 0..9999 and newly discovered, else -1.
+planet newCand orbits 1 mass -1 {
+  -1 if candOk == 0 or cand > 9999
+    else (cand if s0 after ",{cand}," == "" else -1) if cand % 10 == 0
+    else (cand if s1 after ",{cand}," == "" else -1) if cand % 10 == 1
+    else (cand if s2 after ",{cand}," == "" else -1) if cand % 10 == 2
+    else (cand if s3 after ",{cand}," == "" else -1) if cand % 10 == 3
+    else (cand if s4 after ",{cand}," == "" else -1) if cand % 10 == 4
+    else (cand if s5 after ",{cand}," == "" else -1) if cand % 10 == 5
+    else (cand if s6 after ",{cand}," == "" else -1) if cand % 10 == 6
+    else (cand if s7 after ",{cand}," == "" else -1) if cand % 10 == 7
+    else (cand if s8 after ",{cand}," == "" else -1) if cand % 10 == 8
+    else (cand if s9 after ",{cand}," == "" else -1)
+}
+
+planet newD orbits 1 mass 0 {
+  candD if candOk == 1 else newD
+}
+
+-- Stage 4: Part 1 sum (states discovered when expanding depth < 3, i.e. <= 3 presses).
+planet part1 orbits 1 mass 0 {
+  part1 + newCand if newCand >= 0 and newD < 3 else part1
+}
+
+-- Stage 4: Part 2 sum (all reachable 4-digit states across any number of presses).
+planet part2 orbits 1 mass 0 {
+  part2 + newCand if newCand >= 0 else part2
+}
+
+-- Emit both answers once the BFS frontier and pipeline are completely drained.
+planet factory orbits 1 {
+  say "part 1: {part1}" if tick > 1 and brem == "" and op == 0 and candOk == 0 and newCand < 0 and front == "" and nextf == ""
+  say "part 2: {part2}" if tick > 1 and brem == "" and op == 0 and candOk == 0 and newCand < 0 and front == "" and nextf == ""
+  collapse if tick > 1 and brem == "" and op == 0 and candOk == 0 and newCand < 0 and front == "" and nextf == ""
+}

@@ -1,0 +1,281 @@
+-- Advent of Code 2026, Day 6: Obscured Airfield
+--
+-- Part 1: Find the ID of the light in the exact center of the N x N grid.
+-- Part 2: Orient the grid using the three anchor coordinates for lights 1, 2, 3
+--         and determine the Cartesian coordinates of the target light (2026 for
+--         the puzzle input, or 7 with the smaller example anchors on example.txt).
+--
+-- Algorithm (Two-Corner Bipartite BFS):
+--   Every light in an N x N square grid has degree 2 (4 corners), 3 (edges), or
+--   4 (interior). Pick any corner c0 as grid origin (0, 0) and run BFS #1 from c0:
+--     - The first other corner reached is an adjacent corner c1 = (0, N-1) at
+--       distance M = N - 1.
+--     - The layer at distance M from c0 is the anti-diagonal r + c = M (`diag0`).
+--     - We also record distances a1, a2, a3, at from c0 to lights 1, 2, 3, target.
+--   Then run BFS #2 from c1 = (0, M):
+--     - The layer at distance M from c1 is the diagonal r + (M - c) = M (`diag1`).
+--     - Part 1: the unique light in both `diag0` and `diag1` is the center (M/2, M/2).
+--     - We record distances b1, b2, b3, bt from c1 to lights 1, 2, 3, target.
+--   Because a square grid is bipartite and each BFS drops edges touching `cur_layer`,
+--   membership checks only ever inspect `cur_layer` and `next_layer` (<= N lights),
+--   keeping every tick fast without needing a full `visited` set.
+--   Finally, for any light u, (a_u + b_u, a_u - b_u) is an exact affine scaling
+--   of its grid coordinates (2r + M, 2c - M), so barycentric coordinates relative
+--   to lights 1, 2, 3 map directly to the target's exact (X, Y) coordinates.
+--
+-- Phases:
+--   phase 1: Read all input lines into `raw` as "{comet},;".
+--   phase 2: Parse `raw` one edge (pu, pv) per tick into `all_edges` and degree sets `d1`..`d3`.
+--   phase 3: Scan all lights (`d1`) to identify the 4 degree-2 corners `c0, k1, k2, k3`.
+--   phase 4: Run BFS #1 from `c0` (`bfs == 1`), then BFS #2 from `c1` (`bfs == 2`).
+--   phase 5: Intersect `diag0` and `diag1` to find the Part 1 center light.
+--   phase 6: Compute Part 2 coordinates via Cramer's rule, print both answers, collapse.
+
+sky from 1 to forever
+
+-- State machine phase (1..6).
+planet phase orbits 1 mass 1 {
+  2 if phase == 1 and tick == comets
+    else 3 if phase == 2 and raw == "" and pu == 0
+    else 4 if phase == 3 and scan == ""
+    else 5 if phase == 4 and bfs == 2 and diag1 != "" and b1 >= 0 and b2 >= 0 and b3 >= 0 and b_t >= 0
+    else 6 if phase == 5 and "{diag1}!" after ",{digits of scan}," != ""
+    else phase
+}
+
+-- Which BFS is active during phase 4 (1 = from corner c0, 2 = from adjacent corner c1).
+planet bfs orbits 1 mass 1 {
+  2 if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else bfs
+}
+
+-- Target light ID for Part 2: 2026 on full input, or 7 on the small example grid.
+planet target orbits 1 mass 2026 {
+  (2026 if "{d1}!" after ",2026," != "" else 7) if phase == 2 and raw == "" and pu == 0
+    else target
+}
+
+-- Raw input buffer built in phase 1 and parsed in phase 2.
+-- Storing each line as `{comet},;` guarantees every neighbor ends with `,`.
+planet raw orbits 1 mass "" {
+  "{raw}{comet},;" if phase == 1
+    else (raw after ";" if ((raw after "-") after ",") begins ";" else (raw after "-") after ",") if phase == 2 and raw != "" and cur_u == 0
+    else (raw after ";" if (raw after ",") begins ";" else raw after ",") if phase == 2 and raw != "" and cur_u != 0
+    else raw
+}
+
+-- Current left-hand light ID while stepping through a line's neighbors in phase 2.
+planet cur_u orbits 1 mass 0 {
+  0 if phase != 2 or raw == ""
+    else (0 if ((raw after "-") after ",") begins ";" else digits of raw) if cur_u == 0
+    else (0 if (raw after ",") begins ";" else cur_u)
+}
+
+-- 1-tick pipeline registers holding the edge (pu, pv) popped from `raw` in phase 2.
+planet pu orbits 1 mass 0 {
+  (digits of raw if cur_u == 0 else cur_u) if phase == 2 and raw != ""
+    else 0
+}
+
+planet pv orbits 1 mass 0 {
+  (digits of (raw after "-") if cur_u == 0 else digits of raw) if phase == 2 and raw != ""
+    else 0
+}
+
+-- Complete master edge list (`u-v;...`), reused as the starting edge set for both BFS runs.
+planet all_edges orbits 1 mass "" {
+  "{all_edges}{pu}-{pv};" if phase == 2 and pu != 0
+    else all_edges
+}
+
+-- Degree sets: `d1`, `d2`, `d3` store `,id,` for lights seen at least 1, 2, or 3 times.
+-- Any light in `d1` that is absent from `d3` has degree 2 and is therefore one of the 4 corners.
+-- A trailing `!` is appended on lookups because `after` returns "" when matching at end-of-string.
+planet d1 orbits 1 mass "," {
+  d1 + ("{pu}," if "{d1}!" after ",{pu}," == "" else "") + ("{pv}," if "{d1}!" after ",{pv}," == "" else "") if phase == 2 and pu != 0
+    else d1
+}
+
+planet d2 orbits 1 mass "," {
+  d2 + ("{pu}," if "{d1}!" after ",{pu}," != "" and "{d2}!" after ",{pu}," == "" else "") + ("{pv}," if "{d1}!" after ",{pv}," != "" and "{d2}!" after ",{pv}," == "" else "") if phase == 2 and pu != 0
+    else d2
+}
+
+planet d3 orbits 1 mass "," {
+  d3 + ("{pu}," if "{d2}!" after ",{pu}," != "" and "{d3}!" after ",{pu}," == "" else "") + ("{pv}," if "{d2}!" after ",{pv}," != "" and "{d3}!" after ",{pv}," == "" else "") if phase == 2 and pu != 0
+    else d3
+}
+
+-- General-purpose cursor used in phase 3 (scanning `d1` for corners) and phase 5 (scanning `diag0`).
+planet scan orbits 1 mass "" {
+  d1 after "," if phase == 2 and raw == "" and pu == 0
+    else scan after "," if phase == 3 and scan != ""
+    else diag0 after "," if phase == 4 and bfs == 2 and diag1 != "" and b1 >= 0 and b2 >= 0 and b3 >= 0 and b_t >= 0
+    else scan after "," if phase == 5 and scan != "" and "{diag1}!" after ",{digits of scan}," == ""
+    else scan
+}
+
+-- The four degree-2 corners discovered during phase 3 (`c0` seeds BFS #1; one of `k1..k3` becomes `c1`).
+planet c0 orbits 1 mass 0 {
+  digits of scan if phase == 3 and scan != "" and c0 == 0 and "{d3}!" after ",{digits of scan}," == ""
+    else c0
+}
+
+planet k1 orbits 1 mass 0 {
+  digits of scan if phase == 3 and scan != "" and c0 != 0 and k1 == 0 and "{d3}!" after ",{digits of scan}," == ""
+    else k1
+}
+
+planet k2 orbits 1 mass 0 {
+  digits of scan if phase == 3 and scan != "" and k1 != 0 and k2 == 0 and "{d3}!" after ",{digits of scan}," == ""
+    else k2
+}
+
+planet k3 orbits 1 mass 0 {
+  digits of scan if phase == 3 and scan != "" and k2 != 0 and k3 == 0 and "{d3}!" after ",{digits of scan}," == ""
+    else k3
+}
+
+-- Adjacent corner `c1` (first of `k1..k3` reached during BFS #1) and side-minus-one `grid_m = N - 1`.
+planet c1 orbits 1 mass 0 {
+  (k1 if "{next_layer}!" after ",{k1}," != "" else k2 if "{next_layer}!" after ",{k2}," != "" else k3 if "{next_layer}!" after ",{k3}," != "" else 0) if phase == 4 and bfs == 1 and c1 == 0 and edges == "" and eu == 0
+    else c1
+}
+
+planet grid_m orbits 1 mass 0 {
+  dist + 1 if phase == 4 and bfs == 1 and c1 == 0 and edges == "" and eu == 0 and ("{next_layer}!" after ",{k1}," != "" or "{next_layer}!" after ",{k2}," != "" or "{next_layer}!" after ",{k3}," != "")
+    else grid_m
+}
+
+-- Anti-diagonal from c0 (`r + c = M`) and diagonal from c1 (`r + M - c = M`).
+planet diag0 orbits 1 mass "" {
+  next_layer if phase == 4 and bfs == 1 and c1 == 0 and edges == "" and eu == 0 and ("{next_layer}!" after ",{k1}," != "" or "{next_layer}!" after ",{k2}," != "" or "{next_layer}!" after ",{k3}," != "")
+    else diag0
+}
+
+planet diag1 orbits 1 mass "" {
+  next_layer if phase == 4 and bfs == 2 and diag1 == "" and edges == "" and eu == 0 and dist + 1 == grid_m
+    else diag1
+}
+
+-- Current BFS distance layer index.
+planet dist orbits 1 mass 0 {
+  0 if phase == 3 and scan == ""
+    else 0 if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else dist + 1 if phase == 4 and edges == "" and eu == 0 and not (bfs == 2 and diag1 != "" and b1 >= 0 and b2 >= 0 and b3 >= 0 and b_t >= 0)
+    else dist
+}
+
+-- Current BFS frontier (`cur_layer`, <= N lights) and remaining unreached edges (`edges`).
+planet cur_layer orbits 1 mass "," {
+  ",{c0}," if phase == 3 and scan == ""
+    else ",{c1}," if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else next_layer if phase == 4 and edges == "" and eu == 0 and not (bfs == 2 and diag1 != "" and b1 >= 0 and b2 >= 0 and b3 >= 0 and b_t >= 0)
+    else cur_layer
+}
+
+planet edges orbits 1 mass "" {
+  all_edges if phase == 3 and scan == ""
+    else all_edges if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else edges if phase == 4 and bfs == 2 and diag1 != "" and b1 >= 0 and b2 >= 0 and b3 >= 0 and b_t >= 0
+    else edges after ";" if phase == 4 and edges != ""
+    else next_edges if phase == 4 and edges == "" and eu == 0
+    else edges
+}
+
+-- 1-tick pipeline registers holding the edge (eu, ev) popped from `edges` during phase 4.
+planet eu orbits 1 mass 0 {
+  digits of edges if phase == 4 and edges != "" and not (bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0) and not (bfs == 2 and diag1 != "" and b1 >= 0 and b2 >= 0 and b3 >= 0 and b_t >= 0)
+    else 0
+}
+
+planet ev orbits 1 mass 0 {
+  digits of (edges after "-") if phase == 4 and edges != "" and not (bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0) and not (bfs == 2 and diag1 != "" and b1 >= 0 and b2 >= 0 and b3 >= 0 and b_t >= 0)
+    else 0
+}
+
+-- Remaining edges (neither endpoint in `cur_layer`) carried forward to the next BFS layer.
+planet next_edges orbits 1 mass "" {
+  "" if phase == 3 and scan == ""
+    else "" if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else "{next_edges}{eu}-{ev};" if phase == 4 and eu != 0 and "{cur_layer}!" after ",{eu}," == "" and "{cur_layer}!" after ",{ev}," == ""
+    else "" if phase == 4 and edges == "" and eu == 0
+    else next_edges
+}
+
+-- Next BFS frontier (distance `dist + 1`), deduplicated against itself.
+planet next_layer orbits 1 mass "," {
+  "," if phase == 3 and scan == ""
+    else "," if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else "{next_layer}{ev}," if phase == 4 and eu != 0 and "{cur_layer}!" after ",{eu}," != "" and "{next_layer}!" after ",{ev}," == ""
+    else "{next_layer}{eu}," if phase == 4 and eu != 0 and "{cur_layer}!" after ",{ev}," != "" and "{next_layer}!" after ",{eu}," == ""
+    else "," if phase == 4 and edges == "" and eu == 0
+    else next_layer
+}
+
+-- BFS #1 distances from `c0` to lights 1, 2, 3, and `target` (-1 until reached).
+planet a1 orbits 1 mass -1 {
+  (0 if c0 == 1 else -1) if phase == 3 and scan == ""
+    else dist + 1 if phase == 4 and bfs == 1 and a1 < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",1," != ""
+    else a1
+}
+
+planet a2 orbits 1 mass -1 {
+  (0 if c0 == 2 else -1) if phase == 3 and scan == ""
+    else dist + 1 if phase == 4 and bfs == 1 and a2 < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",2," != ""
+    else a2
+}
+
+planet a3 orbits 1 mass -1 {
+  (0 if c0 == 3 else -1) if phase == 3 and scan == ""
+    else dist + 1 if phase == 4 and bfs == 1 and a3 < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",3," != ""
+    else a3
+}
+
+planet a_t orbits 1 mass -1 {
+  (0 if c0 == target else -1) if phase == 3 and scan == ""
+    else dist + 1 if phase == 4 and bfs == 1 and a_t < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",{target}," != ""
+    else a_t
+}
+
+-- BFS #2 distances from `c1` to lights 1, 2, 3, and `target` (-1 until reached).
+planet b1 orbits 1 mass -1 {
+  (0 if c1 == 1 else -1) if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else dist + 1 if phase == 4 and bfs == 2 and b1 < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",1," != ""
+    else b1
+}
+
+planet b2 orbits 1 mass -1 {
+  (0 if c1 == 2 else -1) if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else dist + 1 if phase == 4 and bfs == 2 and b2 < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",2," != ""
+    else b2
+}
+
+planet b3 orbits 1 mass -1 {
+  (0 if c1 == 3 else -1) if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else dist + 1 if phase == 4 and bfs == 2 and b3 < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",3," != ""
+    else b3
+}
+
+planet b_t orbits 1 mass -1 {
+  (0 if c1 == target else -1) if phase == 4 and bfs == 1 and c1 != 0 and a1 >= 0 and a2 >= 0 and a3 >= 0 and a_t >= 0
+    else dist + 1 if phase == 4 and bfs == 2 and b_t < 0 and edges == "" and eu == 0 and "{next_layer}!" after ",{target}," != ""
+    else b_t
+}
+
+-- Part 1 answer: unique light at distance M from both c0 and c1.
+planet part1 orbits 1 mass 0 {
+  digits of scan if phase == 5 and "{diag1}!" after ",{digits of scan}," != ""
+    else part1
+}
+
+-- Part 2 affine solve (computed once entering phase 6):
+-- Relative doubled grid vectors from light 1:
+--   dr1k = (ak + bk) - (a1 + b1) = 2*(rk - r1)
+--   dc1k = (ak - bk) - (a1 - b1) = 2*(ck - c1)
+-- Barycentric weights (alpha, beta) = (num_a / det, num_b / det) map anchor coords directly to target.
+planet airfield orbits 1 {
+  say "part 1: {part1}" if phase == 6
+  say "part 2: {(47 if target == 2026 else 11) + (((a_t + b_t - a1 - b1) * (a3 - b3 - a1 + b1) - (a_t - b_t - a1 + b1) * (a3 + b3 - a1 - b1)) * ((29 - 47) if target == 2026 else (10 - 11)) + ((a2 + b2 - a1 - b1) * (a_t - b_t - a1 + b1) - (a2 - b2 - a1 + b1) * (a_t + b_t - a1 - b1)) * ((56 - 47) if target == 2026 else (12 - 11))) / ((a2 + b2 - a1 - b1) * (a3 - b3 - a1 + b1) - (a2 - b2 - a1 + b1) * (a3 + b3 - a1 - b1))},{(30 if target == 2026 else 20) + (((a_t + b_t - a1 - b1) * (a3 - b3 - a1 + b1) - (a_t - b_t - a1 + b1) * (a3 + b3 - a1 - b1)) * ((59 - 30) if target == 2026 else (22 - 20)) + ((a2 + b2 - a1 - b1) * (a_t - b_t - a1 + b1) - (a2 - b2 - a1 + b1) * (a_t + b_t - a1 - b1)) * ((35 - 30) if target == 2026 else (20 - 20))) / ((a2 + b2 - a1 - b1) * (a3 - b3 - a1 + b1) - (a2 - b2 - a1 + b1) * (a3 + b3 - a1 - b1))}" if phase == 6
+  collapse if phase == 6
+}

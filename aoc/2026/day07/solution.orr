@@ -1,0 +1,356 @@
+-- Advent of Code 2026, day 7: Lava Flows
+-- Part 1: Find the coordinates of SHOVEL.
+-- Part 2: Find the coordinates of X.
+--
+-- Algorithm: Weighted Union-Find + Pairwise Midpoint Closure
+--   All coordinates are scaled by 2 so every intermediate midpoint offset stays
+--   an exact integer (divided back by 2 when printing).
+--   A special root `"$"` represents the known absolute origin (0, 0).
+--   Every entry `;U=P,dx,dy` prepended to `uf` records `U = P + (dx, dy)`.
+--   Because Orrery's `after` matches the first (most recent) occurrence,
+--   prepending updates `uf` in O(1) without rewriting older entries.
+--
+--   1. Ingest (state 0):
+--        Buffer all input lines into `cur`, separated by `/`.
+--   2. Parse (states 10..13):
+--        - `A is at x,y`          -> union(A, "$", 2*x, 2*y)
+--        - `A is dx,dy from B`    -> union(A, B, 2*dx, 2*dy)
+--        - `A is between B and C` -> save `A:B:C/` into `betweens`
+--   3. Fixed-point closure over `betweens` (states 20..31):
+--        Repeatedly scan `betweens`. For each `2*A = B + C`, find canonical
+--        roots (pa, pb, pc) and offsets:
+--        - Single-rule merges:
+--            pb == pc -> union(A, pb, (pbx+pcx)/2, (pby+pcy)/2)
+--            pa == pb -> union(C, pa, 2*pax-pbx, 2*pay-pby)
+--            pa == pc -> union(B, pa, 2*pax-pcx, 2*pay-pcy)
+--        - Pairwise merges across rules sharing two root components:
+--            `byBC` maps unordered `{pb, pc}` -> merges the two midpoints `A1, A2`.
+--            `byAB` maps ordered `(pa, pb)` and `(pa, pc)` -> merges the remaining endpoints.
+--        Repeat passes until a full pass performs no new unions (`changed == 0`).
+--   4. Subroutines:
+--        - FIND (states 40..41): follows `uf` pointers from `fu` to root, accumulating `(fx, fy)`.
+--        - UNION (states 51..52): merges roots of `ua` and `ub` (keeping `"$"` as root).
+--   5. Output (states 90..91):
+--        FIND("SHOVEL") -> print `part 1: x,y`.
+--        FIND("X")      -> print `part 2: x,y` (or `none` if X is unresolved, as in example.txt).
+
+sky from 1 to forever
+
+-- Master finite-state-machine state.
+planet state orbits 1 mass 0 {
+  10 if state == 0 and tick == comets
+    else 20 if state == 10 and cur == ""
+    else 40 if state == 10 and cur at pos == " " and ((cur after " is ") begins "at ")
+    else 11 if state == 10 and cur at pos == " " and ((cur after " is ") begins "between ")
+    else 12 if state == 10 and cur at pos == " "
+    else 13 if state == 11 and cur at pos == " "
+    else 40 if state == 12 and cur at pos == "/"
+    else 10 if state == 13 and cur at pos == "/"
+    else 20 if state == 20 and cur == "" and changed == 1
+    else 40 if state == 20 and cur == ""
+    else 21 if state == 20 and cur at pos == ":"
+    else 22 if state == 21 and cur at pos == ":"
+    else 40 if state == 22 and cur at pos == "/"
+    else 40 if state == 23
+    else 40 if state == 24
+    else 20 if state == 25 and pa == pb and pb == fu
+    else 40 if state == 25 and (pb == fu or pa == pb or pa == fu)
+    else 26 if state == 25
+    else 28 if state == 26 and byBC after ";{pb}|{pc}=" == "" and byBC after ";{pc}|{pb}=" == ""
+    else 27 if state == 26
+    else 40 if state == 27 and tmp at pos == ","
+    else 30 if state == 28 and byAB after ";{pa}|{pb}=" == ""
+    else 29 if state == 28
+    else 40 if state == 29 and tmp at pos == ","
+    else 20 if state == 30 and byAB after ";{pa}|{pc}=" == ""
+    else 31 if state == 30
+    else 40 if state == 31 and tmp at pos == ","
+    else ret if state == 40 and uf after ";{fu}=" == ""
+    else 41 if state == 40
+    else 40 if state == 41 and tmp at pos == ","
+    else 40 if state == 51
+    else uret if state == 52
+    else 40 if state == 90
+    else state
+}
+
+-- Return state for the FIND subroutine (states 40..41).
+planet ret orbits 1 mass 0 {
+  51 if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else 51 if state == 12 and cur at pos == "/"
+    else 90 if state == 20 and cur == "" and changed == 0
+    else 23 if state == 22 and cur at pos == "/"
+    else 24 if state == 23
+    else 25 if state == 24
+    else 51 if state == 25 and not (pa == pb and pb == fu) and (pb == fu or pa == pb or pa == fu)
+    else 51 if state == 27 and tmp at pos == ","
+    else 51 if state == 29 and tmp at pos == ","
+    else 51 if state == 31 and tmp at pos == ","
+    else 52 if state == 51
+    else 91 if state == 90
+    else ret
+}
+
+-- Return state for the UNION subroutine (states 51..52).
+planet uret orbits 1 mass 0 {
+  10 if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else 10 if state == 12 and cur at pos == "/"
+    else 20 if state == 25 and not (pa == pb and pb == fu) and (pb == fu or pa == pb or pa == fu)
+    else 28 if state == 27 and tmp at pos == ","
+    else 30 if state == 29 and tmp at pos == ","
+    else 20 if state == 31 and tmp at pos == ","
+    else uret
+}
+
+-- Remaining text stream being scanned (raw input in state 10..13, `betweens` in state 20..22).
+planet cur orbits 1 mass "" {
+  "{cur}{comet}/" if state == 0
+    else betweens if state == 10 and cur == ""
+    else cur after "/" if state == 10 and cur at pos == " " and ((cur after " is ") begins "at ")
+    else cur after " is between " if state == 10 and cur at pos == " " and ((cur after " is ") begins "between ")
+    else cur after " from " if state == 10 and cur at pos == " "
+    else cur after " and " if state == 11 and cur at pos == " "
+    else cur after "/" if state == 12 and cur at pos == "/"
+    else cur after "/" if state == 13 and cur at pos == "/"
+    else betweens if state == 20 and cur == "" and changed == 1
+    else cur after ":" if state == 20 and cur != "" and cur at pos == ":"
+    else cur after ":" if state == 21 and cur at pos == ":"
+    else cur after "/" if state == 22 and cur at pos == "/"
+    else cur
+}
+
+-- Character cursor into `cur` (states 10..13, 20..22) or `tmp` (states 27, 29, 31, 41).
+planet pos orbits 1 mass 0 {
+  0 if state == 0
+    else 0 if state == 10 and cur == ""
+    else 0 if state == 10 and cur at pos == " "
+    else pos + 1 if state == 10
+    else 0 if state == 11 and cur at pos == " "
+    else pos + 1 if state == 11
+    else 0 if state == 12 and cur at pos == "/"
+    else pos + 1 if state == 12
+    else 0 if state == 13 and cur at pos == "/"
+    else pos + 1 if state == 13
+    else 0 if state == 20 and cur == ""
+    else 0 if state == 20 and cur at pos == ":"
+    else pos + 1 if state == 20
+    else 0 if state == 21 and cur at pos == ":"
+    else pos + 1 if state == 21
+    else 0 if state == 22 and cur at pos == "/"
+    else pos + 1 if state == 22
+    else 0 if state == 26 or state == 28 or state == 30 or state == 40 or state == 52
+    else 0 if (state == 27 or state == 29 or state == 31 or state == 41) and tmp at pos == ","
+    else pos + 1 if state == 27 or state == 29 or state == 31 or state == 41
+    else pos
+}
+
+-- All `A is between B and C` rules formatted as `A:B:C/`, immutable after parsing.
+planet betweens orbits 1 mass "" {
+  "{betweens}{a}:{b}:{c}/" if state == 13 and cur at pos == "/"
+    else betweens
+}
+
+-- Weighted Union-Find table: newest entries prepended as `;CHILD=PARENT,dx,dy`.
+planet uf orbits 1 mass ";" {
+  ";" + fu + "=$," + (rax - fx - udx) + "," + (ray - fy - udy) + uf if state == 52 and ra != fu and ra == "$"
+    else ";" + ra + "=" + fu + "," + (fx + udx - rax) + "," + (fy + udy - ray) + uf if state == 52 and ra != fu
+    else uf
+}
+
+-- Per-pass lookup tables for pairwise `between` matching.
+-- `byBC`: `;PB|PC=A,sumX,sumY...`  `byAB`: `;PA|PB=C,offX,offY...`
+planet byBC orbits 1 mass ";" {
+  ";" if (state == 10 or state == 20) and cur == ""
+    else ";" + pb + "|" + pc + "=" + a + "," + (pbx + pcx) + "," + (pby + pcy) + byBC if state == 26 and byBC after ";{pb}|{pc}=" == "" and byBC after ";{pc}|{pb}=" == ""
+    else byBC
+}
+
+planet byAB orbits 1 mass ";" {
+  ";" if (state == 10 or state == 20) and cur == ""
+    else ";" + pa + "|" + pb + "=" + c + "," + (2 * pax - pbx) + "," + (2 * pay - pby) + byAB if state == 28 and byAB after ";{pa}|{pb}=" == ""
+    else ";" + pa + "|" + pc + "=" + b + "," + (2 * pax - pcx) + "," + (2 * pay - pcy) + byAB if state == 30 and byAB after ";{pa}|{pc}=" == ""
+    else byAB
+}
+
+-- Tracks whether any union merged two distinct components during the current pass.
+planet changed orbits 1 mass 0 {
+  0 if (state == 10 or state == 20) and cur == ""
+    else 1 if state == 52 and ra != fu
+    else changed
+}
+
+-- Scratch string slice and token buffer used when reading `NAME,x,y;` from `uf`/`byBC`/`byAB`.
+planet tmp orbits 1 mass "" {
+  (byBC after ";{pb}|{pc}=" if byBC after ";{pb}|{pc}=" != "" else byBC after ";{pc}|{pb}=") if state == 26 and not (byBC after ";{pb}|{pc}=" == "" and byBC after ";{pc}|{pb}=" == "")
+    else byAB after ";{pa}|{pb}=" if state == 28 and byAB after ";{pa}|{pb}=" != ""
+    else byAB after ";{pa}|{pc}=" if state == 30 and byAB after ";{pa}|{pc}=" != ""
+    else uf after ";{fu}=" if state == 40 and uf after ";{fu}=" != ""
+    else tmp
+}
+
+planet tok orbits 1 mass "" {
+  "" if state == 26 or state == 28 or state == 30 or state == 40
+    else "{tok}{tmp at pos}" if (state == 27 or state == 29 or state == 31 or state == 41) and tmp at pos != ","
+    else tok
+}
+
+-- Location name buffers `a`, `b`, `c` for the current rule.
+planet a orbits 1 mass "" {
+  "" if state == 0 or ((state == 10 or state == 20) and cur == "")
+    else "{a}{cur at pos}" if state == 10 and cur at pos != " "
+    else "" if state == 10 and cur at pos == " " and ((cur after " is ") begins "at ")
+    else "" if state == 12 and cur at pos == "/"
+    else "" if state == 13 and cur at pos == "/"
+    else "{a}{cur at pos}" if state == 20 and cur at pos != ":"
+    else "" if state == 25 and pa == pb and pb == fu
+    else "" if state == 30 and byAB after ";{pa}|{pc}=" == ""
+    else "" if state == 52 and (uret == 10 or uret == 20)
+    else a
+}
+
+planet b orbits 1 mass "" {
+  "" if state == 0
+    else "" if state == 10 and cur != "" and cur at pos == " " and not ((cur after " is ") begins "at ")
+    else "{b}{cur at pos}" if state == 11 and cur at pos != " "
+    else "{b}{cur at pos}" if state == 12 and cur at pos != "/"
+    else "" if state == 20 and cur != "" and cur at pos == ":"
+    else "{b}{cur at pos}" if state == 21 and cur at pos != ":"
+    else b
+}
+
+planet c orbits 1 mass "" {
+  "" if state == 0
+    else "" if state == 11 and cur at pos == " "
+    else "{c}{cur at pos}" if state == 13 and cur at pos != "/"
+    else "" if state == 21 and cur at pos == ":"
+    else "{c}{cur at pos}" if state == 22 and cur at pos != "/"
+    else c
+}
+
+-- Cached canonical roots and scaled offsets for `a`, `b`, `c` during `between` processing.
+planet pa orbits 1 mass "" {
+  fu if state == 23 else pa
+}
+planet pax orbits 1 mass 0 {
+  fx if state == 23 else pax
+}
+planet pay orbits 1 mass 0 {
+  fy if state == 23 else pay
+}
+
+planet pb orbits 1 mass "" {
+  fu if state == 24 else pb
+}
+planet pbx orbits 1 mass 0 {
+  fx if state == 24 else pbx
+}
+planet pby orbits 1 mass 0 {
+  fy if state == 24 else pby
+}
+
+planet pc orbits 1 mass "" {
+  fu if state == 25 else pc
+}
+planet pcx orbits 1 mass 0 {
+  fx if state == 25 else pcx
+}
+planet pcy orbits 1 mass 0 {
+  fy if state == 25 else pcy
+}
+
+-- FIND subroutine working registers: current node `fu` and accumulated offset `(fx, fy)`.
+planet fu orbits 1 mass "" {
+  a if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else a if state == 12 and cur at pos == "/"
+    else "SHOVEL" if state == 20 and cur == "" and changed == 0
+    else a if state == 22 and cur at pos == "/"
+    else b if state == 23
+    else c if state == 24
+    else a if state == 25 and not (pa == pb and pb == fu) and pb == fu
+    else c if state == 25 and not (pa == pb and pb == fu) and pa == pb
+    else b if state == 25 and not (pa == pb and pb == fu) and pa == fu
+    else a if state == 27 and tmp at pos == ","
+    else c if state == 29 and tmp at pos == ","
+    else b if state == 31 and tmp at pos == ","
+    else tok if state == 41 and tmp at pos == ","
+    else ub if state == 51
+    else "X" if state == 90
+    else fu
+}
+
+planet fx orbits 1 mass 0 {
+  0 if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else 0 if state == 12 and cur at pos == "/"
+    else 0 if state == 20 and cur == "" and changed == 0
+    else 0 if state == 22 and cur at pos == "/"
+    else 0 if state == 23 or state == 24 or state == 51 or state == 90
+    else 0 if state == 25 and not (pa == pb and pb == fu) and (pb == fu or pa == pb or pa == fu)
+    else 0 if (state == 27 or state == 29 or state == 31) and tmp at pos == ","
+    else fx + (-digits of (tmp after ",") if (tmp after ",") begins "-" else digits of (tmp after ",")) if state == 41 and tmp at pos == ","
+    else fx
+}
+
+planet fy orbits 1 mass 0 {
+  0 if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else 0 if state == 12 and cur at pos == "/"
+    else 0 if state == 20 and cur == "" and changed == 0
+    else 0 if state == 22 and cur at pos == "/"
+    else 0 if state == 23 or state == 24 or state == 51 or state == 90
+    else 0 if state == 25 and not (pa == pb and pb == fu) and (pb == fu or pa == pb or pa == fu)
+    else 0 if (state == 27 or state == 29 or state == 31) and tmp at pos == ","
+    else fy + (-digits of ((tmp after ",") after ",") if ((tmp after ",") after ",") begins "-" else digits of ((tmp after ",") after ",")) if state == 41 and tmp at pos == ","
+    else fy
+}
+
+-- UNION subroutine arguments: `ub` (target node), `(udx, udy)` (scaled offset `ua - ub`).
+planet ub orbits 1 mass "" {
+  "$" if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else b if state == 12 and cur at pos == "/"
+    else pb if state == 25 and not (pa == pb and pb == fu) and pb == fu
+    else pa if state == 25 and not (pa == pb and pb == fu) and (pa == pb or pa == fu)
+    else tok if (state == 27 or state == 29 or state == 31) and tmp at pos == ","
+    else ub
+}
+
+planet udx orbits 1 mass 0 {
+  2 * (-digits of ((cur after " is ") after "at ") if ((cur after " is ") after "at ") begins "-" else digits of ((cur after " is ") after "at ")) if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else 2 * (-digits of (cur after " is ") if (cur after " is ") begins "-" else digits of (cur after " is ")) if state == 10 and cur != "" and cur at pos == " " and not ((cur after " is ") begins "between ")
+    else (pbx + fx) / 2 if state == 25 and not (pa == pb and pb == fu) and pb == fu
+    else 2 * pax - pbx if state == 25 and not (pa == pb and pb == fu) and pa == pb
+    else 2 * pax - fx if state == 25 and not (pa == pb and pb == fu) and pa == fu
+    else (pbx + pcx - (-digits of (tmp after ",") if (tmp after ",") begins "-" else digits of (tmp after ","))) / 2 if state == 27 and tmp at pos == ","
+    else (2 * pax - pbx) - (-digits of (tmp after ",") if (tmp after ",") begins "-" else digits of (tmp after ",")) if state == 29 and tmp at pos == ","
+    else (2 * pax - pcx) - (-digits of (tmp after ",") if (tmp after ",") begins "-" else digits of (tmp after ",")) if state == 31 and tmp at pos == ","
+    else udx
+}
+
+planet udy orbits 1 mass 0 {
+  2 * (-digits of (((cur after " is ") after "at ") after ",") if (((cur after " is ") after "at ") after ",") begins "-" else digits of (((cur after " is ") after "at ") after ",")) if state == 10 and cur != "" and cur at pos == " " and ((cur after " is ") begins "at ")
+    else 2 * (-digits of ((cur after " is ") after ",") if ((cur after " is ") after ",") begins "-" else digits of ((cur after " is ") after ",")) if state == 10 and cur != "" and cur at pos == " " and not ((cur after " is ") begins "between ")
+    else (pby + fy) / 2 if state == 25 and not (pa == pb and pb == fu) and pb == fu
+    else 2 * pay - pby if state == 25 and not (pa == pb and pb == fu) and pa == pb
+    else 2 * pay - fy if state == 25 and not (pa == pb and pb == fu) and pa == fu
+    else (pby + pcy - (-digits of ((tmp after ",") after ",") if ((tmp after ",") after ",") begins "-" else digits of ((tmp after ",") after ","))) / 2 if state == 27 and tmp at pos == ","
+    else (2 * pay - pby) - (-digits of ((tmp after ",") after ",") if ((tmp after ",") after ",") begins "-" else digits of ((tmp after ",") after ",")) if state == 29 and tmp at pos == ","
+    else (2 * pay - pcy) - (-digits of ((tmp after ",") after ",") if ((tmp after ",") after ",") begins "-" else digits of ((tmp after ",") after ",")) if state == 31 and tmp at pos == ","
+    else udy
+}
+
+-- Saved root and offset of `ua` inside UNION (state 51 -> 52).
+planet ra orbits 1 mass "" {
+  fu if state == 51 else ra
+}
+planet rax orbits 1 mass 0 {
+  fx if state == 51 else rax
+}
+planet ray orbits 1 mass 0 {
+  fy if state == 51 else ray
+}
+
+-- Emit Part 1 (SHOVEL) at state 90 and Part 2 (X) at state 91, then collapse.
+planet out orbits 1 {
+  say "part 1: " + (fx / 2) + "," + (fy / 2) if state == 90
+  say "part 2: " + (fx / 2) + "," + (fy / 2) if state == 91 and fu == "$"
+  say "part 2: none" if state == 91 and fu != "$"
+  collapse if state == 91
+}
