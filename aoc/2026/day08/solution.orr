@@ -1,0 +1,110 @@
+-- Advent of Code 2026, day 8: Word Pass
+-- Part 1: Find the password starting at `Password start` of length `Password length`.
+-- Part 2: Add 100000000000000 to `Password start` and find the new password.
+--
+-- Algorithm: Backwards Index Mapping via Exponential + Binary Search
+--   Let L0 = length of seed. After step k (1-based), the string has length
+--   L0 + k*(k+1)/2. Step k copies the k characters at 1-based positions
+--   [k .. 2*k - 1] in reverse order to positions [L0 + (k-1)*k/2 + 1 .. L0 + k*(k+1)/2].
+--
+--   Therefore, any 1-based target position p > L0 was written during the unique
+--   step k (the smallest integer with k*(k+1)/2 >= p - L0) at 0-based offset
+--     off = p - (L0 + (k-1)*k/2) - 1
+--   from the reversed slice [k .. 2*k - 1], so it originated from position:
+--     p' = (2*k - 1) - off = 2*k + L0 + (k-1)*k/2 - p.
+--
+--   Each hop reduces p to O(sqrt(p)), reaching p <= L0 in <= 7 hops even for p ~ 10^14.
+--   All intermediate values stay well below Number.MAX_SAFE_INTEGER (2^53 - 1).
+--
+-- Stages:
+--   state 0 (Ingest):        Read Seed, Password start, and Password length from comets.
+--   state 1 (Next char):     Advance to Part 2 or Output when idx == plen; otherwise
+--                            initialize target 1-based position p for (part, idx).
+--   state 2 (Check seed):    If p <= L0, record seed at (p - 1) and return to state 1;
+--                            otherwise start exponential search for step k (hi = 1).
+--   state 3 (Exp search):    Double hi while hi*(hi+1)/2 < p - L0 to bracket k in [lo, hi].
+--   state 4 (Binary search): Narrow [lo, hi] until lo == hi == k, then map p backward
+--                            one step and return to state 2.
+--   state 5 (Output):        Print both Part 1 and Part 2 answers and collapse.
+
+sky from 1 to forever
+
+-- Finite-state-machine phase controller.
+planet state orbits 1 mass 0 {
+  1 if state == 0 and tick == comets
+    else 5 if state == 1 and idx == plen and part == 2
+    else 1 if state == 1 and idx == plen
+    else 2 if state == 1
+    else 1 if state == 2 and p <= length of seed
+    else 3 if state == 2
+    else 4 if state == 3 and hi * (hi + 1) / 2 >= p - length of seed
+    else 2 if state == 4 and lo == hi
+    else state
+}
+
+-- Active puzzle part: 1 for original start, 2 for start + 100000000000000.
+planet part orbits 1 mass 1 {
+  2 if state == 1 and idx == plen and part == 1 else part
+}
+
+-- Seed string read from the input.
+planet seed orbits 1 mass "" {
+  comet after "Seed: " if state == 0 and comet begins "Seed: " else seed
+}
+
+-- Base 1-based password start read from the input.
+planet pstart orbits 1 mass 0 {
+  digits of comet if state == 0 and comet begins "Password start: " else pstart
+}
+
+-- Password length read from the input.
+planet plen orbits 1 mass 0 {
+  digits of comet if state == 0 and comet begins "Password length: " else plen
+}
+
+-- Character offset (0..plen-1) currently being resolved for the active part.
+planet idx orbits 1 mass 0 {
+  0 if state == 1 and idx == plen and part == 1
+    else idx + 1 if state == 2 and p <= length of seed
+    else idx
+}
+
+-- Current 1-based position in the extended string being traced back to the seed.
+planet p orbits 1 mass 0 {
+  pstart + idx if state == 1 and idx < plen and part == 1
+    else pstart + 100000000000000 + idx if state == 1 and idx < plen and part == 2
+    else 2 * lo + length of seed + (lo - 1) * lo / 2 - p if state == 4 and lo == hi
+    else p
+}
+
+-- Lower bound of the binary search bracket for step k.
+planet lo orbits 1 mass 1 {
+  (1 if hi == 1 else hi / 2 + 1) if state == 3 and hi * (hi + 1) / 2 >= p - length of seed
+    else (lo + hi - (lo + hi) % 2) / 2 + 1 if state == 4 and lo < hi and ((lo + hi - (lo + hi) % 2) / 2) * (((lo + hi - (lo + hi) % 2) / 2) + 1) / 2 < p - length of seed
+    else lo
+}
+
+-- Upper bound of the exponential and binary search bracket for step k.
+planet hi orbits 1 mass 1 {
+  1 if state == 2 and p > length of seed
+    else hi * 2 if state == 3 and hi * (hi + 1) / 2 < p - length of seed
+    else (lo + hi - (lo + hi) % 2) / 2 if state == 4 and lo < hi and ((lo + hi - (lo + hi) % 2) / 2) * (((lo + hi - (lo + hi) % 2) / 2) + 1) / 2 >= p - length of seed
+    else hi
+}
+
+-- Accumulated Part 1 password.
+planet ans1 orbits 1 mass "" {
+  "{ans1}{seed at (p - 1)}" if state == 2 and p <= length of seed and part == 1 else ans1
+}
+
+-- Accumulated Part 2 password.
+planet ans2 orbits 1 mass "" {
+  "{ans2}{seed at (p - 1)}" if state == 2 and p <= length of seed and part == 2 else ans2
+}
+
+-- Print both answers once resolved and terminate.
+planet out orbits 1 {
+  say "part 1: {ans1}" if state == 5
+  say "part 2: {ans2}" if state == 5
+  collapse if state == 5
+}
