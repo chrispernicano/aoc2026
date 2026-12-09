@@ -65,4 +65,8 @@ assert.deepStrictEqual(answerFeedback(wrongHtml), {
   message: "That's not the right answer; your answer is too low.",
 });
 
+// Verify unclosed <li> tags (used in AoC 2026 Day 9) render cleanly as Markdown bullets.
+const unclosedLiHtml = `<article class="day-desc"><ul>\n<li><code>|</code> takes <code>2</code>.\n<li><code>-</code> takes <code>3</code>.\n</ul></article>`;
+assert.ok(puzzleMarkdown(unclosedLiHtml, 2026, 9).markdown.includes('- `|` takes `2`.\n- `-` takes `3`.'));
+
 console.log('aoc-markdown: ok');
