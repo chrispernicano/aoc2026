@@ -1,0 +1,352 @@
+-- Advent of Code 2026, day 9: Peaceful Parlor
+-- Part 1: Deduce damaged traces (`.`) via iterative local degree-2 propagation
+--   and sum `base_time * (1 + r + 1000 * c)` over all known and deduced traces.
+-- Part 2: Enforce the single-connected-loop constraint (no premature closed loops)
+--   to resolve every remaining damaged trace, then sum the full board's print time.
+--
+-- Representation:
+--   Each input row of width `w` is stored with a trailing `#` sentinel so the
+--   flattened grid has stride `sw = w + 1` and length `total = comets * sw`.
+--   After Part 1 converges on tile characters (`grid`), we switch to an exact
+--   edge representation (`hgrid` for right edges, `vgrid` for down edges, each
+--   char in `{"1" (must), "x" (blocked), "0" (unknown)}`) plus a compact comma list
+--   `unk` of only the unresolved cell indices (1,855 out of 19,600 on the input).
+--
+-- Algorithm:
+--   state 0  (Ingest):          Read rows into `grid` with `#` row sentinels.
+--   state 1  (Part 1 Jacobi):   3-stage pipelined tile propagation until fixed point.
+--   state 2  (Edge Init + P1):  Score Part 1, count `non_hash`, build `hgrid`,
+--                               `vgrid`, and `unk` in one linear pass.
+--   state 3  (Walk Scan):       Pop next candidate cell `w_start` from `rem_unk`.
+--   state 31 (Walk Check):      If `w_start` has must-degree 1 and an unknown R or D
+--                               edge to a must-degree 1 neighbor, enter state 4.
+--   state 4  (Chain Walk):      Follow the unique path of `"1"` edges from `w_start`
+--                               to its other endpoint `w_cur`. If `w_cur` is the
+--                               adjacent R or D neighbor and `w_steps < non_hash - 1`,
+--                               block that loop-closing edge in `ov_h` / `ov_v`.
+--   state 5  (Sparse Pop):      Pop next unresolved cell `u_idx` from `rem_unk`,
+--                               or advance to state 7 once a sparse pass converges.
+--   state 51 (Sparse Fetch):    Resolve the 4 edges (`eu, er, ed, el`) of `u_idx`
+--                               from `hgrid`/`vgrid` overlaid with `ov_h`/`ov_v`.
+--   state 6  (Sparse Propagate):If `must == 2` or `blk == 2`, write newly forced
+--                               edges into `ov_h`/`ov_v` and drop `u_idx` from
+--                               `next_unk`; otherwise keep `u_idx` in `next_unk`.
+--   state 7  (Flush Overlay):   Merge `ov_h`/`ov_v` into `hgrid`/`vgrid` in one pass,
+--                               then either loop to state 3 or finish in state 8.
+--   state 8  (Score Part 2):    Sum `base_time * (1 + r + 1000 * c)` from `hgrid`/`vgrid`.
+--   state 9  (Output):          Print both answers and collapse.
+
+sky from 1 to forever
+
+-- Finite-state-machine phase controller.
+planet state orbits 1 mass 0 {
+  1 if state == 0 and tick == comets
+    else 2 if state == 1 and i == total + 1 and changed + (1 if was_dot == 1 and out_ch != "." else 0) == 0
+    else 8 if state == 2 and i == total - 1 and unk == ""
+    else 3 if state == 2 and i == total - 1
+    else 8 if state == 3 and rem_unk == "" and ov_h == "" and ov_v == ""
+    else 5 if state == 3 and rem_unk == ""
+    else 31 if state == 3
+    else 4 if state == 31 and w_deg == 1 and (w_unk_r == 1 or w_unk_d == 1)
+    else 3 if state == 31
+    else 3 if state == 4 and not ((w_from != 0 and w_cur >= sw and vgrid at (w_cur - sw) == "1") or (w_from != 1 and hgrid at w_cur == "1") or (w_from != 2 and vgrid at w_cur == "1") or (w_from != 3 and w_cur >= 1 and hgrid at (w_cur - 1) == "1"))
+    else 5 if state == 5 and rem_unk == "" and sp_changed > 0 and next_unk != ""
+    else 7 if state == 5 and rem_unk == ""
+    else 51 if state == 5
+    else 6 if state == 51
+    else 5 if state == 6
+    else 8 if state == 7 and i == total - 1 and unk == ""
+    else 3 if state == 7 and i == total - 1
+    else 9 if state == 8 and i == total - 1
+    else state
+}
+
+-- Stride width (row length + 1 trailing `#` sentinel), captured on tick 1.
+planet sw orbits 1 mass 0 {
+  length of comet + 1 if tick == 1 else sw
+}
+
+-- Total length of the flattened grid string (`comets * sw`).
+planet total orbits 1 mass 0 {
+  comets * (length of comet + 1) if tick == 1 else total
+}
+
+-- Total number of non-obstruction cells (target cycle length for Part 2).
+planet non_hash orbits 1 mass 0 {
+  non_hash + (1 if grid at i != "#" else 0) if state == 2 else non_hash
+}
+
+-- Linear cell cursor for full-grid sweeps (states 1, 2, 7, 8).
+planet i orbits 1 mass 0 {
+  0 if (state == 0 and tick == comets) or (state == 1 and i == total + 1) or (state == 2 and i == total - 1) or (state == 5 and rem_unk == "" and not (sp_changed > 0 and next_unk != "")) or (state == 7 and i == total - 1) or (state == 3 and rem_unk == "" and ov_h == "" and ov_v == "")
+    else i + 1 if state == 1 or state == 2 or state == 7 or state == 8
+    else i
+}
+
+-- Row and column coordinates used during scoring passes (states 2 and 8).
+planet r orbits 1 mass 0 {
+  0 if (state == 1 and i == total + 1) or (state == 2 and i == total - 1) or (state == 3 and rem_unk == "" and ov_h == "" and ov_v == "") or (state == 7 and i == total - 1 and unk == "")
+    else r + 1 if (state == 2 or state == 8) and c + 1 == sw
+    else r
+}
+
+planet c orbits 1 mass 0 {
+  0 if (state == 1 and i == total + 1) or (state == 2 and i == total - 1) or (state == 3 and rem_unk == "" and ov_h == "" and ov_v == "") or (state == 7 and i == total - 1 and unk == "")
+    else 0 if (state == 2 or state == 8) and c + 1 == sw
+    else c + 1 if state == 2 or state == 8
+    else c
+}
+
+-- ===================== PART 1: TILE PROPAGATION =====================
+
+-- Current flattened tile grid (immutable during each state 1 pass).
+planet grid orbits 1 mass "" {
+  "{grid}{comet}#" if state == 0
+    else "{next_grid}{out_ch}" if state == 1 and i == total + 1
+    else grid
+}
+
+-- Next-pass tile grid buffer appended one character per tick in Stage C.
+planet next_grid orbits 1 mass "" {
+  "" if state == 1 and i == total + 1
+    else "{next_grid}{out_ch}" if state == 1 and i >= 2 and i <= total
+    else next_grid
+}
+
+-- Stage A: tile currently being inspected at index `i`.
+planet cur_ch orbits 1 mass "" {
+  grid at i if state == 1 and i < total else ""
+}
+
+-- Stage A: neighbor statuses (+1 must connect, 0 unknown `.`, -1 blocked).
+planet su orbits 1 mass 0 {
+  0 if state != 1 or i >= total or grid at i != "."
+    else 1 if grid at (i - sw) == "|" or grid at (i - sw) == "F" or grid at (i - sw) == "7"
+    else 0 if grid at (i - sw) == "."
+    else -1
+}
+
+planet sr orbits 1 mass 0 {
+  0 if state != 1 or i >= total or grid at i != "."
+    else 1 if grid at (i + 1) == "-" or grid at (i + 1) == "7" or grid at (i + 1) == "J"
+    else 0 if grid at (i + 1) == "."
+    else -1
+}
+
+planet sd orbits 1 mass 0 {
+  0 if state != 1 or i >= total or grid at i != "."
+    else 1 if grid at (i + sw) == "|" or grid at (i + sw) == "L" or grid at (i + sw) == "J"
+    else 0 if grid at (i + sw) == "."
+    else -1
+}
+
+planet sl orbits 1 mass 0 {
+  0 if state != 1 or i >= total or grid at i != "."
+    else 1 if grid at (i - 1) == "-" or grid at (i - 1) == "F" or grid at (i - 1) == "L"
+    else 0 if grid at (i - 1) == "."
+    else -1
+}
+
+-- Stage B: whether cell `i - 1` was `.` prior to this tick's deduction.
+planet was_dot orbits 1 mass 0 {
+  1 if state == 1 and i >= 1 and i <= total and cur_ch == "." else 0
+}
+
+-- Stage B: deduced tile for cell `i - 1` (any pair of must or blocked dirs fixes the tile).
+planet out_ch orbits 1 mass "" {
+  "" if state != 1 or i < 1 or i > total
+    else cur_ch if cur_ch != "."
+    else "|" if (su == 1 and sd == 1) or (sr == -1 and sl == -1)
+    else "-" if (sr == 1 and sl == 1) or (su == -1 and sd == -1)
+    else "F" if (sr == 1 and sd == 1) or (su == -1 and sl == -1)
+    else "7" if (sd == 1 and sl == 1) or (su == -1 and sr == -1)
+    else "L" if (su == 1 and sr == 1) or (sd == -1 and sl == -1)
+    else "J" if (su == 1 and sl == 1) or (sr == -1 and sd == -1)
+    else "."
+}
+
+-- Stage C: count of tiles deduced during the current state 1 pass.
+planet changed orbits 1 mass 0 {
+  0 if state == 1 and i == total + 1
+    else changed + (1 if was_dot == 1 and out_ch != "." else 0) if state == 1 and i >= 2 and i <= total
+    else changed
+}
+
+-- ===================== PART 2: EDGE GRIDS & OVERLAYS =====================
+
+-- Right-edge grid (`hgrid at i` is the edge between cell `i` and `i + 1`).
+planet hgrid orbits 1 mass "" {
+  hgrid + ("x" if grid at i == "#" or grid at (i + 1) == "#" or grid at (i + 1) == "" else "1" if grid at i == "-" or grid at i == "F" or grid at i == "L" or grid at (i + 1) == "-" or grid at (i + 1) == "7" or grid at (i + 1) == "J" else "x" if grid at i != "." or grid at (i + 1) != "." else "0") if state == 2
+    else "{nhgrid}x" if state == 7 and i == total - 1
+    else hgrid
+}
+
+-- Down-edge grid (`vgrid at i` is the edge between cell `i` and `i + sw`).
+planet vgrid orbits 1 mass "" {
+  vgrid + ("x" if grid at i == "#" or grid at (i + sw) == "#" or grid at (i + sw) == "" else "1" if grid at i == "|" or grid at i == "F" or grid at i == "7" or grid at (i + sw) == "|" or grid at (i + sw) == "L" or grid at (i + sw) == "J" else "x" if grid at i != "." or grid at (i + sw) != "." else "0") if state == 2
+    else "{nvgrid}x" if state == 7 and i == total - 1
+    else vgrid
+}
+
+-- Flush buffers used during state 7 to rebuild `hgrid` and `vgrid`.
+planet nhgrid orbits 1 mass "" {
+  "" if state == 7 and i == total - 1
+    else nhgrid + (hgrid at i if hgrid at i != "0" else "1" if ov_h after ",{i}=" begins "1" else "x" if ov_h after ",{i}=" begins "x" else "0") if state == 7
+    else nhgrid
+}
+
+planet nvgrid orbits 1 mass "" {
+  "" if state == 7 and i == total - 1
+    else nvgrid + (vgrid at i if vgrid at i != "0" else "1" if ov_v after ",{i}=" begins "1" else "x" if ov_v after ",{i}=" begins "x" else "0") if state == 7
+    else nvgrid
+}
+
+-- Sparse edge overlays (",idx=1" or ",idx=x"), cleared after each state 7 flush.
+planet ov_h orbits 1 mass "" {
+  "" if state == 7 and i == total - 1
+    else ",{w_start}=x{ov_h}" if state == 4 and not ((w_from != 0 and w_cur >= sw and vgrid at (w_cur - sw) == "1") or (w_from != 1 and hgrid at w_cur == "1") or (w_from != 2 and vgrid at w_cur == "1") or (w_from != 3 and w_cur >= 1 and hgrid at (w_cur - 1) == "1")) and w_steps < non_hash - 1 and w_unk_r == 1 and w_cur == w_start + 1
+    else (",{u_idx}=x" if er == "" else "") + (",{u_idx - 1}=x" if el == "" else "") + ov_h if state == 6 and (1 if eu == "1" else 0) + (1 if er == "1" else 0) + (1 if ed == "1" else 0) + (1 if el == "1" else 0) == 2
+    else (",{u_idx}=1" if er == "" else "") + (",{u_idx - 1}=1" if el == "" else "") + ov_h if state == 6 and (1 if eu == "x" else 0) + (1 if er == "x" else 0) + (1 if ed == "x" else 0) + (1 if el == "x" else 0) == 2
+    else ov_h
+}
+
+planet ov_v orbits 1 mass "" {
+  "" if state == 7 and i == total - 1
+    else ",{w_start}=x{ov_v}" if state == 4 and not ((w_from != 0 and w_cur >= sw and vgrid at (w_cur - sw) == "1") or (w_from != 1 and hgrid at w_cur == "1") or (w_from != 2 and vgrid at w_cur == "1") or (w_from != 3 and w_cur >= 1 and hgrid at (w_cur - 1) == "1")) and w_steps < non_hash - 1 and w_unk_d == 1 and w_cur == w_start + sw
+    else (",{u_idx}=x" if ed == "" else "") + (",{u_idx - sw}=x" if eu == "" else "") + ov_v if state == 6 and (1 if eu == "1" else 0) + (1 if er == "1" else 0) + (1 if ed == "1" else 0) + (1 if el == "1" else 0) == 2
+    else (",{u_idx}=1" if ed == "" else "") + (",{u_idx - sw}=1" if eu == "" else "") + ov_v if state == 6 and (1 if eu == "x" else 0) + (1 if er == "x" else 0) + (1 if ed == "x" else 0) + (1 if el == "x" else 0) == 2
+    else ov_v
+}
+
+-- Comma-separated list of unresolved cell indices ("i1,i2,...").
+planet unk orbits 1 mass "" {
+  "{unk}{i}," if state == 2 and grid at i == "."
+    else next_unk if state == 5 and rem_unk == ""
+    else unk
+}
+
+-- Cursor suffix of `unk` consumed during state 3 (chain walk) and state 5 (sparse prop).
+planet rem_unk orbits 1 mass "" {
+  unk if (state == 2 and i == total - 1) or (state == 3 and rem_unk == "" and not (ov_h == "" and ov_v == "")) or (state == 7 and i == total - 1 and unk != "")
+    else next_unk if state == 5 and rem_unk == "" and sp_changed > 0 and next_unk != ""
+    else rem_unk after "," if (state == 3 or state == 5) and rem_unk != ""
+    else rem_unk
+}
+
+-- Unresolved cells surviving the current sparse propagation pass.
+planet next_unk orbits 1 mass "" {
+  "" if (state == 3 and rem_unk == "") or (state == 5 and rem_unk == "")
+    else "{next_unk}{u_idx}," if state == 6 and (1 if eu == "1" else 0) + (1 if er == "1" else 0) + (1 if ed == "1" else 0) + (1 if el == "1" else 0) < 2 and (1 if eu == "x" else 0) + (1 if er == "x" else 0) + (1 if ed == "x" else 0) + (1 if el == "x" else 0) < 2
+    else next_unk
+}
+
+-- ===================== PART 2: CHAIN WALK (STATES 3, 31, 4) =====================
+
+-- Starting cell index of the active chain walk.
+planet w_start orbits 1 mass 0 {
+  digits of rem_unk if state == 3 and rem_unk != "" else w_start
+}
+
+-- Must-degree of `w_start`, computed on the same tick `w_start` is popped (for state 31).
+planet w_deg orbits 1 mass 0 {
+  (1 if digits of rem_unk >= sw and vgrid at (digits of rem_unk - sw) == "1" else 0) + (1 if hgrid at (digits of rem_unk) == "1" else 0) + (1 if vgrid at (digits of rem_unk) == "1" else 0) + (1 if digits of rem_unk >= 1 and hgrid at (digits of rem_unk - 1) == "1" else 0) if state == 3 and rem_unk != "" else w_deg
+}
+
+-- Whether `w_start` has an unknown right edge to a must-degree 1 neighbor.
+planet w_unk_r orbits 1 mass 0 {
+  1 if state == 3 and rem_unk != "" and hgrid at (digits of rem_unk) == "0" and (1 if digits of rem_unk + 1 >= sw and vgrid at (digits of rem_unk + 1 - sw) == "1" else 0) + (1 if hgrid at (digits of rem_unk + 1) == "1" else 0) + (1 if vgrid at (digits of rem_unk + 1) == "1" else 0) + (1 if hgrid at (digits of rem_unk) == "1" else 0) == 1
+    else 0 if state == 3 and rem_unk != ""
+    else w_unk_r
+}
+
+-- Whether `w_start` has an unknown down edge to a must-degree 1 neighbor.
+planet w_unk_d orbits 1 mass 0 {
+  1 if state == 3 and rem_unk != "" and vgrid at (digits of rem_unk) == "0" and (1 if vgrid at (digits of rem_unk) == "1" else 0) + (1 if hgrid at (digits of rem_unk + sw) == "1" else 0) + (1 if vgrid at (digits of rem_unk + sw) == "1" else 0) + (1 if digits of rem_unk + sw >= 1 and hgrid at (digits of rem_unk + sw - 1) == "1" else 0) == 1
+    else 0 if state == 3 and rem_unk != ""
+    else w_unk_d
+}
+
+-- Current position, incoming direction (0=U, 1=R, 2=D, 3=L, -1=start), and length of walk.
+planet w_cur orbits 1 mass 0 {
+  w_start if state == 31
+    else w_cur - sw if state == 4 and w_from != 0 and w_cur >= sw and vgrid at (w_cur - sw) == "1"
+    else w_cur + 1 if state == 4 and w_from != 1 and hgrid at w_cur == "1"
+    else w_cur + sw if state == 4 and w_from != 2 and vgrid at w_cur == "1"
+    else w_cur - 1 if state == 4 and w_from != 3 and w_cur >= 1 and hgrid at (w_cur - 1) == "1"
+    else w_cur
+}
+
+planet w_from orbits 1 mass -1 {
+  -1 if state == 31
+    else 2 if state == 4 and w_from != 0 and w_cur >= sw and vgrid at (w_cur - sw) == "1"
+    else 3 if state == 4 and w_from != 1 and hgrid at w_cur == "1"
+    else 0 if state == 4 and w_from != 2 and vgrid at w_cur == "1"
+    else 1 if state == 4 and w_from != 3 and w_cur >= 1 and hgrid at (w_cur - 1) == "1"
+    else w_from
+}
+
+planet w_steps orbits 1 mass 0 {
+  0 if state == 31
+    else w_steps + 1 if state == 4 and ((w_from != 0 and w_cur >= sw and vgrid at (w_cur - sw) == "1") or (w_from != 1 and hgrid at w_cur == "1") or (w_from != 2 and vgrid at w_cur == "1") or (w_from != 3 and w_cur >= 1 and hgrid at (w_cur - 1) == "1"))
+    else w_steps
+}
+
+-- ===================== PART 2: SPARSE PROPAGATION (STATES 5, 51, 6) =====================
+
+-- Cell index popped in state 5 for inspection in states 51 and 6.
+planet u_idx orbits 1 mass 0 {
+  digits of rem_unk if state == 5 and rem_unk != "" else u_idx
+}
+
+-- Effective 4 edge states of `u_idx` ("1" must, "x" blocked, "" still unknown).
+planet eu orbits 1 mass "" {
+  "x" if state == 51 and u_idx < sw
+    else vgrid at (u_idx - sw) if state == 51 and vgrid at (u_idx - sw) != "0"
+    else (ov_v after ",{u_idx - sw}=") at 0 if state == 51
+    else eu
+}
+
+planet er orbits 1 mass "" {
+  hgrid at u_idx if state == 51 and hgrid at u_idx != "0"
+    else (ov_h after ",{u_idx}=") at 0 if state == 51
+    else er
+}
+
+planet ed orbits 1 mass "" {
+  vgrid at u_idx if state == 51 and vgrid at u_idx != "0"
+    else (ov_v after ",{u_idx}=") at 0 if state == 51
+    else ed
+}
+
+planet el orbits 1 mass "" {
+  "x" if state == 51 and u_idx < 1
+    else hgrid at (u_idx - 1) if state == 51 and hgrid at (u_idx - 1) != "0"
+    else (ov_h after ",{u_idx - 1}=") at 0 if state == 51
+    else el
+}
+
+-- Count of edge deductions made in the current sparse propagation pass.
+planet sp_changed orbits 1 mass 0 {
+  0 if (state == 3 and rem_unk == "") or (state == 5 and rem_unk == "")
+    else sp_changed + 1 if state == 6 and ((1 if eu == "1" else 0) + (1 if er == "1" else 0) + (1 if ed == "1" else 0) + (1 if el == "1" else 0) == 2 or (1 if eu == "x" else 0) + (1 if er == "x" else 0) + (1 if ed == "x" else 0) + (1 if el == "x" else 0) == 2) and (eu == "" or er == "" or ed == "" or el == "")
+    else sp_changed
+}
+
+-- ===================== SCORING & OUTPUT =====================
+
+-- Part 1 print time, summed during state 2 from the locally-propagated tile grid.
+planet ans1 orbits 1 mass 0 {
+  ans1 + (2 if grid at i == "|" else 3 if grid at i == "-" else 5 if grid at i == "F" else 7 if grid at i == "7" else 11 if grid at i == "L" else 13 if grid at i == "J" else 0) * (1 + r + 1000 * c) if state == 2 else ans1
+}
+
+-- Part 2 print time, summed during state 8 from the fully-resolved edge grids.
+planet ans2 orbits 1 mass 0 {
+  ans2 + (2 if i >= sw and vgrid at (i - sw) == "1" and vgrid at i == "1" else 3 if hgrid at i == "1" and i >= 1 and hgrid at (i - 1) == "1" else 5 if hgrid at i == "1" and vgrid at i == "1" else 7 if vgrid at i == "1" and i >= 1 and hgrid at (i - 1) == "1" else 11 if i >= sw and vgrid at (i - sw) == "1" and hgrid at i == "1" else 13 if i >= sw and vgrid at (i - sw) == "1" and i >= 1 and hgrid at (i - 1) == "1" else 0) * (1 + r + 1000 * c) if state == 8 else ans2
+}
+
+-- Print both answers once scoring completes and collapse the sky.
+planet out orbits 1 {
+  say "part 1: {ans1}" if state == 9
+  say "part 2: {ans2}" if state == 9
+  collapse if state == 9
+}
