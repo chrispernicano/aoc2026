@@ -1,0 +1,821 @@
+-- Advent of Code 2026, day 10: Icy Expanse
+-- Puzzle: puzzle.md. Input: input.txt, one comet per line.
+-- Run: node bin/orrery.js aoc/2026/day10/solution.orr
+--
+-- Structure of the input:
+--   Regions are separated by blank lines. Within every region, each robot (@)
+--   is isolated in its own acyclic connected component (tree) containing
+--   exactly one shelter (S), enclosed by a full crystal (#) border.
+--
+-- Part 1 Algorithm:
+--   For each robot, run a right-hand wall-following Euler tour from '@' to 'S'
+--   with a simplified path stack. Upon reaching 'S', the stack depth is the
+--   unique shortest-path length. Multiply the per-region sums together.
+--
+-- Part 2 Algorithm (Broadcast Mode):
+--   Every cell u in robot i's tree has a unique simple path to S_i. Any valid
+--   broadcast sequence must execute each direction d at least req_d(u) times
+--   (giving an admissible, consistent heuristic h_dir = sum_d max_i req_d(u_i)).
+--   For regions with <= 3 robots (the larger mazes), we also precompute the
+--   suffix Shortest Common Supersequence (SCS) DP table dp[ai][aj] for each
+--   pair of robots' main paths (@ -> S), plus each cell's main-path anchor
+--   index `anc` and side-branch depth `side`, giving the tighter consistent
+--   pairwise bound max(s_i + dp[a_i][min(m_j, a_j + max(0, s_i - s_j))], sym).
+--   Because h is consistent (df = f' - f in {0, 1, 2}), A* needs only 3
+--   sliding open buckets (q0, q1, q2) and a 16-way sharded closed set (v0..v15).
+--
+-- FSM States:
+--   0      Ingest:      Pack regions into `reg_data` ('|'-delimited) + width/size queues.
+--   1      Load Region: Pop front region dims and reset per-region state (or finish -> 9).
+--   2      Scan Region: Find '@'; when done, multiply `part1` by `reg_sum` -> 50.
+--   30,31  Walk #1:     Right-hand-rule tree walk '@' -> 'S' (Part 1 distance + stack).
+--   32     Main Path:   Unwind stack from 'S' to '@' to build `main_dirs` and `main_marks`.
+--   40..43 Walk #2:     Full Euler tour from 'S' computing (req0..3, anc, side) per cell.
+--   50,51  Cell Table:  Pack `cell_info` into flat O(1) fixed-width table `cell_tbl` (stride 18).
+--   61,60  SCS DP:      For num_r <= 3, build suffix SCS DP tables `dp01`, `dp02`, `dp12`.
+--   70     Init A*:     Seed start positions into heuristic pipeline -> 74.
+--   71     A* Pop:      Pop front entry from `q0` (or slide q0<-q1<-q2, fCur++).
+--   72     A* Expand:   Skip if closed; if goal, multiply `part2` and next region -> 1;
+--                       otherwise mark closed, step direction 0 -> 74.
+--   74,75  A* Heuristic:Evaluate robots in groups of 4 (req0..3, anchor/side, key),
+--                       then SCS bounds and child closed check -> 76.
+--   76     A* Push:     Push unclosed child into q0/q1/q2; step next dir or -> 71.
+--   9      Output:      Print Part 1 and Part 2 answers and collapse.
+
+sky from 1 to forever
+
+-- ===================== FSM CONTROLLER =====================
+
+planet state orbits 1 mass 0 {
+  1 if state == 0 and tick == comets
+    else 9 if state == 1 and reg_widths == ""
+    else 2 if state == 1
+    else 50 if state == 2 and scan_idx >= cur_size
+    else 30 if state == 2 and reg_data at scan_idx == "@"
+    else 32 if state == 30 and reg_data at pos == "S"
+    else 31 if state == 30
+    else 30 if state == 31
+    else 40 if state == 32 and stack == ""
+    else 2 if state == 40 and returns >= s_deg
+    else 41 if state == 40
+    else 42 if state == 41
+    else 43 if state == 42 and w_back == 0
+    else 40 if state == 42
+    else 40 if state == 43
+    else 61 if state == 50 and tbl_i >= cur_size and num_r <= 3
+    else 70 if state == 50 and tbl_i >= cur_size
+    else 51 if state == 50 and reg_data at tbl_i != "#"
+    else 50 if state == 51
+    else 60 if state == 61
+    else 70 if state == 60 and dp_i == 0 and dp_j == 0 and (num_r == 2 or dp_which == 2)
+    else 61 if state == 60 and dp_i == 0 and dp_j == 0
+    else 74 if state == 70
+    else 72 if state == 71 and q0 != ""
+    else 71 if state == 72 and ((v0 if cur_hash == 0 else v1 if cur_hash == 1 else v2 if cur_hash == 2 else v3 if cur_hash == 3 else v4 if cur_hash == 4 else v5 if cur_hash == 5 else v6 if cur_hash == 6 else v7 if cur_hash == 7 else v8 if cur_hash == 8 else v9 if cur_hash == 9 else v10 if cur_hash == 10 else v11 if cur_hash == 11 else v12 if cur_hash == 12 else v13 if cur_hash == 13 else v14 if cur_hash == 14 else v15) after ",{cur_key},") != ""
+    else 1 if state == 72 and cur_key == goal_key
+    else 74 if state == 72
+    else 75 if state == 74
+    else 74 if state == 75 and 4 * (grp + 1) < num_r
+    else 76 if state == 75
+    else 71 if state == 76 and (a_init == 1 or dir == 3)
+    else 74 if state == 76
+    else state
+}
+
+-- ===================== REGION QUEUE & SCANNING =====================
+
+-- Packed grid characters for all remaining regions, delimited by '|'.
+planet reg_data orbits 1 mass "" {
+  "{reg_data}{comet}|" if state == 0 and comet != "" and tick == comets
+  "{reg_data}{comet}" if state == 0 and comet != "" and tick < comets
+  "{reg_data}|" if state == 0 and comet == ""
+  reg_data after "|" if state == 72 and cur_key == goal_key and ((v0 if cur_hash == 0 else v1 if cur_hash == 1 else v2 if cur_hash == 2 else v3 if cur_hash == 3 else v4 if cur_hash == 4 else v5 if cur_hash == 5 else v6 if cur_hash == 6 else v7 if cur_hash == 7 else v8 if cur_hash == 8 else v9 if cur_hash == 9 else v10 if cur_hash == 10 else v11 if cur_hash == 11 else v12 if cur_hash == 12 else v13 if cur_hash == 13 else v14 if cur_hash == 14 else v15) after ",{cur_key},") == ""
+}
+
+-- Comma-separated queue of region widths.
+planet reg_widths orbits 1 mass "" {
+  "{reg_widths}{length of comet}," if state == 0 and comet != "" and tick == comets
+  "{reg_widths}{cur_w}," if state == 0 and comet == ""
+  reg_widths after "," if state == 72 and cur_key == goal_key and ((v0 if cur_hash == 0 else v1 if cur_hash == 1 else v2 if cur_hash == 2 else v3 if cur_hash == 3 else v4 if cur_hash == 4 else v5 if cur_hash == 5 else v6 if cur_hash == 6 else v7 if cur_hash == 7 else v8 if cur_hash == 8 else v9 if cur_hash == 9 else v10 if cur_hash == 10 else v11 if cur_hash == 11 else v12 if cur_hash == 12 else v13 if cur_hash == 13 else v14 if cur_hash == 14 else v15) after ",{cur_key},") == ""
+}
+
+-- Comma-separated queue of region character counts (width * height).
+planet reg_sizes orbits 1 mass "" {
+  "{reg_sizes}{(length of comet) * (cur_h + 1)}," if state == 0 and comet != "" and tick == comets
+  "{reg_sizes}{cur_w * cur_h}," if state == 0 and comet == ""
+  reg_sizes after "," if state == 72 and cur_key == goal_key and ((v0 if cur_hash == 0 else v1 if cur_hash == 1 else v2 if cur_hash == 2 else v3 if cur_hash == 3 else v4 if cur_hash == 4 else v5 if cur_hash == 5 else v6 if cur_hash == 6 else v7 if cur_hash == 7 else v8 if cur_hash == 8 else v9 if cur_hash == 9 else v10 if cur_hash == 10 else v11 if cur_hash == 11 else v12 if cur_hash == 12 else v13 if cur_hash == 13 else v14 if cur_hash == 14 else v15) after ",{cur_key},") == ""
+}
+
+planet cur_w orbits 1 mass 0 {
+  0 if state == 0 and (comet == "" or tick == comets)
+  length of comet if state == 0 and comet != "" and tick < comets
+  digits of reg_widths if state == 1 and reg_widths != ""
+}
+
+planet cur_h orbits 1 mass 0 {
+  0 if state == 0 and (comet == "" or tick == comets)
+  cur_h + 1 if state == 0 and comet != "" and tick < comets
+}
+
+planet cur_size orbits 1 mass 0 {
+  digits of reg_sizes if state == 1 and reg_widths != ""
+}
+
+planet scan_idx orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx + 1 if state == 2 and scan_idx < cur_size
+}
+
+planet num_r orbits 1 mass 0 {
+  0 if state == 1
+  num_r + 1 if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@"
+}
+
+planet reg_sum orbits 1 mass 0 {
+  0 if state == 1
+  reg_sum + depth if state == 30 and reg_data at pos == "S"
+}
+
+planet part1 orbits 1 mass 1 {
+  part1 * reg_sum if state == 2 and scan_idx >= cur_size
+}
+
+planet part2 orbits 1 mass 1 {
+  part2 * cur_g if state == 72 and cur_key == goal_key and ((v0 if cur_hash == 0 else v1 if cur_hash == 1 else v2 if cur_hash == 2 else v3 if cur_hash == 3 else v4 if cur_hash == 4 else v5 if cur_hash == 5 else v6 if cur_hash == 6 else v7 if cur_hash == 7 else v8 if cur_hash == 8 else v9 if cur_hash == 9 else v10 if cur_hash == 10 else v11 if cur_hash == 11 else v12 if cur_hash == 12 else v13 if cur_hash == 13 else v14 if cur_hash == 14 else v15) after ",{cur_key},") == ""
+}
+
+-- ===================== ROBOT START POSITIONS & MAIN PATHS =====================
+
+planet r_start0 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 0
+}
+planet r_start1 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 1
+}
+planet r_start2 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 2
+}
+planet r_start3 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 3
+}
+planet r_start4 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 4
+}
+planet r_start5 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 5
+}
+planet r_start6 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 6
+}
+planet r_start7 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 7
+}
+planet r_start8 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 8
+}
+planet r_start9 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 9
+}
+planet r_start10 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 10
+}
+planet r_start11 orbits 1 mass 0 {
+  0 if state == 1
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@" and num_r == 11
+}
+
+-- Concatenated 4-digit fixed-width shelter indices for all robots in the region.
+planet goal_key orbits 1 mass "" {
+  "" if state == 1
+  "{goal_key}{(pos - pos % 1000) / 1000}{(pos % 1000 - pos % 100) / 100}{(pos % 100 - pos % 10) / 10}{pos % 10}" if state == 30 and reg_data at pos == "S"
+}
+
+-- Main path lengths and forward direction strings for robots 0..2 (used for SCS DP when num_r <= 3).
+planet r_len0 orbits 1 mass 0 {
+  0 if state == 1
+  depth if state == 30 and reg_data at pos == "S" and num_r == 1
+}
+planet r_len1 orbits 1 mass 0 {
+  0 if state == 1
+  depth if state == 30 and reg_data at pos == "S" and num_r == 2
+}
+planet r_len2 orbits 1 mass 0 {
+  0 if state == 1
+  depth if state == 30 and reg_data at pos == "S" and num_r == 3
+}
+
+planet path0 orbits 1 mass "" {
+  "" if state == 1
+  main_dirs if state == 32 and stack == "" and num_r == 1
+}
+planet path1 orbits 1 mass "" {
+  "" if state == 1
+  main_dirs if state == 32 and stack == "" and num_r == 2
+}
+planet path2 orbits 1 mass "" {
+  "" if state == 1
+  main_dirs if state == 32 and stack == "" and num_r == 3
+}
+
+-- ===================== TREE WALKS (PART 1 & EULER TOUR) =====================
+
+planet pos orbits 1 mass 0 {
+  scan_idx if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@"
+  (pos - cur_w if nd == 0 else pos + 1 if nd == 1 else pos + cur_w if nd == 2 else pos - 1) if state == 31 or state == 41
+  s_pos if state == 32 and stack == ""
+}
+
+planet hd orbits 1 mass 0 {
+  0 if (state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@") or (state == 32 and stack == "")
+  nd if state == 31 or state == 41
+}
+
+-- Right-hand wall-following next heading (0=U, 1=R, 2=D, 3=L).
+planet nd orbits 1 mass 0 {
+  (1 if reg_data at (pos + 1) != "#" else 0 if reg_data at (pos - cur_w) != "#" else 3 if reg_data at (pos - 1) != "#" else 2) if ((state == 30 and reg_data at pos != "S") or (state == 40 and returns < s_deg)) and hd == 0
+  (2 if reg_data at (pos + cur_w) != "#" else 1 if reg_data at (pos + 1) != "#" else 0 if reg_data at (pos - cur_w) != "#" else 3) if ((state == 30 and reg_data at pos != "S") or (state == 40 and returns < s_deg)) and hd == 1
+  (3 if reg_data at (pos - 1) != "#" else 2 if reg_data at (pos + cur_w) != "#" else 1 if reg_data at (pos + 1) != "#" else 0) if ((state == 30 and reg_data at pos != "S") or (state == 40 and returns < s_deg)) and hd == 2
+  (0 if reg_data at (pos - cur_w) != "#" else 3 if reg_data at (pos - 1) != "#" else 2 if reg_data at (pos + cur_w) != "#" else 1) if ((state == 30 and reg_data at pos != "S") or (state == 40 and returns < s_deg)) and hd == 3
+}
+
+-- Reversed path stack of directions (top at front, comma-separated).
+planet stack orbits 1 mass "" {
+  "" if (state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@") or (state == 32 and stack == "")
+  (stack after "," if stack != "" and digits of stack == (nd + 2) % 4 else "{nd},{stack}") if state == 31 or state == 41
+  stack after "," if state == 32 and stack != ""
+}
+
+planet depth orbits 1 mass 0 {
+  0 if state == 2 and scan_idx < cur_size and reg_data at scan_idx == "@"
+  (depth - 1 if stack != "" and digits of stack == (nd + 2) % 4 else depth + 1) if state == 31
+}
+
+-- Shelter position and degree (number of open neighbors) for Walk #2 termination.
+planet s_pos orbits 1 mass 0 {
+  pos if state == 30 and reg_data at pos == "S"
+}
+
+planet s_deg orbits 1 mass 0 {
+  (1 if reg_data at (pos - cur_w) != "#" else 0) + (1 if reg_data at (pos + 1) != "#" else 0) + (1 if reg_data at (pos + cur_w) != "#" else 0) + (1 if reg_data at (pos - 1) != "#" else 0) if state == 30 and reg_data at pos == "S"
+}
+
+-- Main-path backtracking state (state 32: unwinds `stack` from 'S' to '@').
+planet m_pos orbits 1 mass 0 {
+  pos if state == 30 and reg_data at pos == "S"
+  (m_pos + cur_w if digits of stack == 0 else m_pos - 1 if digits of stack == 1 else m_pos - cur_w if digits of stack == 2 else m_pos + 1) if state == 32 and stack != ""
+}
+
+planet m_idx orbits 1 mass 0 {
+  depth if state == 30 and reg_data at pos == "S"
+  m_idx - 1 if state == 32 and stack != ""
+}
+
+planet main_marks orbits 1 mass "" {
+  "|{pos}:{depth}|" if state == 30 and reg_data at pos == "S"
+  "{main_marks}{(m_pos + cur_w if digits of stack == 0 else m_pos - 1 if digits of stack == 1 else m_pos - cur_w if digits of stack == 2 else m_pos + 1)}:{m_idx - 1}|" if state == 32 and stack != ""
+}
+
+planet main_dirs orbits 1 mass "" {
+  "" if state == 30 and reg_data at pos == "S"
+  "{digits of stack}{main_dirs}" if state == 32 and stack != ""
+}
+
+-- Walk #2 (Euler tour from 'S') tracking: returns to S, req0..3 counts, anchor, side depth.
+planet w_back orbits 1 mass 0 {
+  (1 if stack != "" and digits of stack == (nd + 2) % 4 else 0) if state == 41
+}
+
+planet returns orbits 1 mass 0 {
+  0 if state == 32 and stack == ""
+  returns + 1 if state == 41 and stack != "" and digits of stack == (nd + 2) % 4 and (stack after ",") == ""
+}
+
+planet c0 orbits 1 mass 0 {
+  0 if state == 32 and stack == ""
+  (c0 - 1 if nd == 0 else c0) if state == 41 and stack != "" and digits of stack == (nd + 2) % 4
+  (c0 + 1 if nd == 2 else c0) if state == 41 and not (stack != "" and digits of stack == (nd + 2) % 4)
+}
+
+planet c1 orbits 1 mass 0 {
+  0 if state == 32 and stack == ""
+  (c1 - 1 if nd == 1 else c1) if state == 41 and stack != "" and digits of stack == (nd + 2) % 4
+  (c1 + 1 if nd == 3 else c1) if state == 41 and not (stack != "" and digits of stack == (nd + 2) % 4)
+}
+
+planet c2 orbits 1 mass 0 {
+  0 if state == 32 and stack == ""
+  (c2 - 1 if nd == 2 else c2) if state == 41 and stack != "" and digits of stack == (nd + 2) % 4
+  (c2 + 1 if nd == 0 else c2) if state == 41 and not (stack != "" and digits of stack == (nd + 2) % 4)
+}
+
+planet c3 orbits 1 mass 0 {
+  0 if state == 32 and stack == ""
+  (c3 - 1 if nd == 3 else c3) if state == 41 and stack != "" and digits of stack == (nd + 2) % 4
+  (c3 + 1 if nd == 1 else c3) if state == 41 and not (stack != "" and digits of stack == (nd + 2) % 4)
+}
+
+planet cur_anc orbits 1 mass 0 {
+  depth if state == 32 and stack == ""
+  digits of (main_marks after "|{pos}:") if state == 42 and (main_marks after "|{pos}:") != ""
+}
+
+planet cur_side orbits 1 mass 0 {
+  0 if (state == 32 and stack == "") or (state == 42 and (main_marks after "|{pos}:") != "")
+  (cur_side - 1 if w_back == 1 else cur_side + 1) if state == 42 and (main_marks after "|{pos}:") == ""
+}
+
+-- Staging string holding "|pos:18digits" for every open cell visited during Walk #2.
+planet cell_info orbits 1 mass "" {
+  "" if state == 1
+  "{cell_info}|{s_pos}:000000000000{(depth - depth % 100) / 100}{(depth % 100 - depth % 10) / 10}{depth % 10}000" if state == 32 and stack == ""
+  "{cell_info}|{pos}:{(c0 - c0 % 100) / 100}{(c0 % 100 - c0 % 10) / 10}{c0 % 10}{(c1 - c1 % 100) / 100}{(c1 % 100 - c1 % 10) / 10}{c1 % 10}{(c2 - c2 % 100) / 100}{(c2 % 100 - c2 % 10) / 10}{c2 % 10}{(c3 - c3 % 100) / 100}{(c3 % 100 - c3 % 10) / 10}{c3 % 10}{(cur_anc - cur_anc % 100) / 100}{(cur_anc % 100 - cur_anc % 10) / 10}{cur_anc % 10}{(cur_side - cur_side % 100) / 100}{(cur_side % 100 - cur_side % 10) / 10}{cur_side % 10}" if state == 43
+}
+
+-- ===================== FLAT CELL TABLE BUILDER (STATES 50-51) =====================
+
+planet tbl_i orbits 1 mass 0 {
+  0 if state == 2 and scan_idx >= cur_size
+  tbl_i + 1 if (state == 50 and tbl_i < cur_size and reg_data at tbl_i == "#") or state == 51
+}
+
+planet ci_entry orbits 1 mass "" {
+  cell_info after "|{tbl_i}:" if state == 50 and tbl_i < cur_size and reg_data at tbl_i != "#"
+}
+
+-- Flat O(1) cell lookup table: 18 digits per cell (req0, req1, req2, req3, anc, side).
+planet cell_tbl orbits 1 mass "" {
+  "" if state == 1
+  "{cell_tbl}000000000000000000" if state == 50 and tbl_i < cur_size and reg_data at tbl_i == "#"
+  "{cell_tbl}{ci_entry at 0}{ci_entry at 1}{ci_entry at 2}{ci_entry at 3}{ci_entry at 4}{ci_entry at 5}{ci_entry at 6}{ci_entry at 7}{ci_entry at 8}{ci_entry at 9}{ci_entry at 10}{ci_entry at 11}{ci_entry at 12}{ci_entry at 13}{ci_entry at 14}{ci_entry at 15}{ci_entry at 16}{ci_entry at 17}" if state == 51
+}
+
+-- ===================== SCS DP TABLE BUILDER (STATES 61, 60) =====================
+
+planet dp_which orbits 1 mass 0 {
+  0 if state == 50 and tbl_i >= cur_size and num_r <= 3
+  dp_which + 1 if state == 60 and dp_i == 0 and dp_j == 0 and num_r == 3 and dp_which < 2
+}
+
+planet dp_a orbits 1 mass "" {
+  (path0 if dp_which < 2 else path1) if state == 61
+}
+
+planet dp_b orbits 1 mass "" {
+  (path1 if dp_which == 0 else path2) if state == 61
+}
+
+planet dp_m orbits 1 mass 0 {
+  (r_len0 if dp_which < 2 else r_len1) if state == 61
+}
+
+planet dp_n orbits 1 mass 0 {
+  (r_len1 if dp_which == 0 else r_len2) if state == 61
+}
+
+planet dp_i orbits 1 mass 0 {
+  (r_len0 if dp_which < 2 else r_len1) if state == 61
+  dp_i - 1 if state == 60 and dp_j == 0 and dp_i > 0
+}
+
+planet dp_j orbits 1 mass 0 {
+  (r_len1 if dp_which == 0 else r_len2) if state == 61
+  dp_j - 1 if state == 60 and dp_j > 0
+  dp_n if state == 60 and dp_j == 0 and dp_i > 0
+}
+
+planet dp_diag orbits 1 mass 0 {
+  0 if state == 61
+  100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2)) if state == 60 and dp_i < dp_m
+}
+
+planet dp_right orbits 1 mass 0 {
+  0 if state == 61
+  (dp_n - dp_j if dp_i == dp_m else dp_m - dp_i if dp_j == dp_n else 1 + dp_diag if (dp_a at dp_i) == (dp_b at dp_j) else 1 + ((100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) if (100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) < dp_right else dp_right)) if state == 60
+}
+
+planet cur_row orbits 1 mass "" {
+  "" if state == 61 or (state == 60 and dp_j == 0)
+  "{((dp_n - dp_j if dp_i == dp_m else dp_m - dp_i if dp_j == dp_n else 1 + dp_diag if (dp_a at dp_i) == (dp_b at dp_j) else 1 + ((100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) if (100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) < dp_right else dp_right)) - (dp_n - dp_j if dp_i == dp_m else dp_m - dp_i if dp_j == dp_n else 1 + dp_diag if (dp_a at dp_i) == (dp_b at dp_j) else 1 + ((100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) if (100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) < dp_right else dp_right)) % 100) / 100}{((dp_n - dp_j if dp_i == dp_m else dp_m - dp_i if dp_j == dp_n else 1 + dp_diag if (dp_a at dp_i) == (dp_b at dp_j) else 1 + ((100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) if (100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) < dp_right else dp_right)) % 100 - (dp_n - dp_j if dp_i == dp_m else dp_m - dp_i if dp_j == dp_n else 1 + dp_diag if (dp_a at dp_i) == (dp_b at dp_j) else 1 + ((100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) if (100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) < dp_right else dp_right)) % 10) / 10}{(dp_n - dp_j if dp_i == dp_m else dp_m - dp_i if dp_j == dp_n else 1 + dp_diag if (dp_a at dp_i) == (dp_b at dp_j) else 1 + ((100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) if (100 * (digits of prev_row at (3 * dp_j)) + 10 * (digits of prev_row at (3 * dp_j + 1)) + (digits of prev_row at (3 * dp_j + 2))) < dp_right else dp_right)) % 10}{cur_row}" if state == 60 and dp_j > 0
+}
+
+planet prev_row orbits 1 mass "" {
+  "" if state == 61
+  "{((dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) - (dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100) / 100}{((dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100 - (dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10) / 10}{(dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10}{cur_row}" if state == 60 and dp_j == 0 and dp_i > 0
+}
+
+planet dp_buf orbits 1 mass "" {
+  "" if state == 61
+  "{((dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) - (dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100) / 100}{((dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100 - (dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10) / 10}{(dp_n if dp_i == dp_m else 1 + dp_diag if (dp_a at dp_i) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10}{cur_row}{dp_buf}" if state == 60 and dp_j == 0 and dp_i > 0
+}
+
+planet dp01 orbits 1 mass "" {
+  "" if state == 1
+  "{((1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) - (1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100) / 100}{((1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100 - (1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10) / 10}{(1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10}{cur_row}{dp_buf}" if state == 60 and dp_i == 0 and dp_j == 0 and dp_which == 0
+}
+
+planet dp02 orbits 1 mass "" {
+  "" if state == 1
+  "{((1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) - (1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100) / 100}{((1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100 - (1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10) / 10}{(1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10}{cur_row}{dp_buf}" if state == 60 and dp_i == 0 and dp_j == 0 and dp_which == 1
+}
+
+planet dp12 orbits 1 mass "" {
+  "" if state == 1
+  "{((1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) - (1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100) / 100}{((1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 100 - (1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10) / 10}{(1 + dp_diag if (dp_a at 0) == (dp_b at 0) else 1 + ((100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) if (100 * (digits of prev_row at 0) + 10 * (digits of prev_row at 1) + (digits of prev_row at 2)) < dp_right else dp_right)) % 10}{cur_row}{dp_buf}" if state == 60 and dp_i == 0 and dp_j == 0 and dp_which == 2
+}
+
+-- ===================== PART 2: SLIDING-BUCKET A* =====================
+
+planet a_init orbits 1 mass 0 {
+  1 if state == 70
+  0 if state == 76 and a_init == 1
+}
+
+planet fCur orbits 1 mass 0 {
+  fCur + 1 if state == 71 and q0 == ""
+  (b_m0 + b_m1 + b_m2 + b_m3 if (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12b else b_s01a if b_s01a >= b_s01b and b_s01a >= b_s02a and b_s01a >= b_s02b and b_s01a >= b_s12a and b_s01a >= b_s12b else b_s01b if b_s01b >= b_s02a and b_s01b >= b_s02b and b_s01b >= b_s12a and b_s01b >= b_s12b else b_s02a if b_s02a >= b_s02b and b_s02a >= b_s12a and b_s02a >= b_s12b else b_s02b if b_s02b >= b_s12a and b_s02b >= b_s12b else b_s12a if b_s12a >= b_s12b else b_s12b) if state == 76 and a_init == 1
+}
+
+planet dir orbits 1 mass 0 {
+  0 if state == 70 or state == 72
+  dir + 1 if state == 76 and a_init == 0 and dir < 3
+}
+
+planet grp orbits 1 mass 0 {
+  0 if state == 70 or state == 72 or (state == 76 and a_init == 0 and dir < 3)
+  grp + 1 if state == 75 and 4 * (grp + 1) < num_r
+}
+
+-- Current expanded state popped from `q0` (entry format: g[3] + hash[2] + key[4*num_r] + '|').
+planet cur_g orbits 1 mass 0 {
+  -1 if state == 70
+  100 * (digits of q0 at 0) + 10 * (digits of q0 at 1) + (digits of q0 at 2) if state == 71 and q0 != ""
+}
+
+planet cur_hash orbits 1 mass 0 {
+  10 * (digits of q0 at 3) + (digits of q0 at 4) if state == 71 and q0 != ""
+}
+
+planet cur_key orbits 1 mass "" {
+  "{q0 at 5}{q0 at 6}{q0 at 7}{q0 at 8}" + ("{q0 at 9}{q0 at 10}{q0 at 11}{q0 at 12}" if num_r > 1 else "") + ("{q0 at 13}{q0 at 14}{q0 at 15}{q0 at 16}" if num_r > 2 else "") + ("{q0 at 17}{q0 at 18}{q0 at 19}{q0 at 20}" if num_r > 3 else "") + ("{q0 at 21}{q0 at 22}{q0 at 23}{q0 at 24}" if num_r > 4 else "") + ("{q0 at 25}{q0 at 26}{q0 at 27}{q0 at 28}" if num_r > 5 else "") + ("{q0 at 29}{q0 at 30}{q0 at 31}{q0 at 32}" if num_r > 6 else "") + ("{q0 at 33}{q0 at 34}{q0 at 35}{q0 at 36}" if num_r > 7 else "") + ("{q0 at 37}{q0 at 38}{q0 at 39}{q0 at 40}" if num_r > 8 else "") + ("{q0 at 41}{q0 at 42}{q0 at 43}{q0 at 44}" if num_r > 9 else "") + ("{q0 at 45}{q0 at 46}{q0 at 47}{q0 at 48}" if num_r > 10 else "") + ("{q0 at 49}{q0 at 50}{q0 at 51}{q0 at 52}" if num_r > 11 else "") if state == 71 and q0 != ""
+}
+
+-- Unpacked robot positions p0..p11 for the currently expanded state.
+planet p0 orbits 1 mass 0 {
+  1000 * (digits of q0 at 5) + 100 * (digits of q0 at 6) + 10 * (digits of q0 at 7) + (digits of q0 at 8) if state == 71 and q0 != ""
+}
+planet p1 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 9) + 100 * (digits of q0 at 10) + 10 * (digits of q0 at 11) + (digits of q0 at 12) if num_r > 1 else 0) if state == 71 and q0 != ""
+}
+planet p2 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 13) + 100 * (digits of q0 at 14) + 10 * (digits of q0 at 15) + (digits of q0 at 16) if num_r > 2 else 0) if state == 71 and q0 != ""
+}
+planet p3 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 17) + 100 * (digits of q0 at 18) + 10 * (digits of q0 at 19) + (digits of q0 at 20) if num_r > 3 else 0) if state == 71 and q0 != ""
+}
+planet p4 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 21) + 100 * (digits of q0 at 22) + 10 * (digits of q0 at 23) + (digits of q0 at 24) if num_r > 4 else 0) if state == 71 and q0 != ""
+}
+planet p5 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 25) + 100 * (digits of q0 at 26) + 10 * (digits of q0 at 27) + (digits of q0 at 28) if num_r > 5 else 0) if state == 71 and q0 != ""
+}
+planet p6 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 29) + 100 * (digits of q0 at 30) + 10 * (digits of q0 at 31) + (digits of q0 at 32) if num_r > 6 else 0) if state == 71 and q0 != ""
+}
+planet p7 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 33) + 100 * (digits of q0 at 34) + 10 * (digits of q0 at 35) + (digits of q0 at 36) if num_r > 7 else 0) if state == 71 and q0 != ""
+}
+planet p8 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 37) + 100 * (digits of q0 at 38) + 10 * (digits of q0 at 39) + (digits of q0 at 40) if num_r > 8 else 0) if state == 71 and q0 != ""
+}
+planet p9 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 41) + 100 * (digits of q0 at 42) + 10 * (digits of q0 at 43) + (digits of q0 at 44) if num_r > 9 else 0) if state == 71 and q0 != ""
+}
+planet p10 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 45) + 100 * (digits of q0 at 46) + 10 * (digits of q0 at 47) + (digits of q0 at 48) if num_r > 10 else 0) if state == 71 and q0 != ""
+}
+planet p11 orbits 1 mass 0 {
+  (1000 * (digits of q0 at 49) + 100 * (digits of q0 at 50) + 10 * (digits of q0 at 51) + (digits of q0 at 52) if num_r > 11 else 0) if state == 71 and q0 != ""
+}
+
+-- Child robot positions np0..np11 after broadcasting direction (0 in state 72, dir+1 in state 76).
+planet np0 orbits 1 mass 0 {
+  r_start0 if state == 70
+  (p0 - cur_w if reg_data at (p0 - cur_w) != "#" else p0) if state == 72
+  (p0 + 1 if reg_data at (p0 + 1) != "#" else p0) if state == 76 and a_init == 0 and dir == 0
+  (p0 + cur_w if reg_data at (p0 + cur_w) != "#" else p0) if state == 76 and a_init == 0 and dir == 1
+  (p0 - 1 if reg_data at (p0 - 1) != "#" else p0) if state == 76 and a_init == 0 and dir == 2
+}
+planet np1 orbits 1 mass 0 {
+  r_start1 if state == 70
+  (0 if num_r <= 1 else p1 - cur_w if reg_data at (p1 - cur_w) != "#" else p1) if state == 72
+  (0 if num_r <= 1 else p1 + 1 if reg_data at (p1 + 1) != "#" else p1) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 1 else p1 + cur_w if reg_data at (p1 + cur_w) != "#" else p1) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 1 else p1 - 1 if reg_data at (p1 - 1) != "#" else p1) if state == 76 and a_init == 0 and dir == 2
+}
+planet np2 orbits 1 mass 0 {
+  r_start2 if state == 70
+  (0 if num_r <= 2 else p2 - cur_w if reg_data at (p2 - cur_w) != "#" else p2) if state == 72
+  (0 if num_r <= 2 else p2 + 1 if reg_data at (p2 + 1) != "#" else p2) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 2 else p2 + cur_w if reg_data at (p2 + cur_w) != "#" else p2) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 2 else p2 - 1 if reg_data at (p2 - 1) != "#" else p2) if state == 76 and a_init == 0 and dir == 2
+}
+planet np3 orbits 1 mass 0 {
+  r_start3 if state == 70
+  (0 if num_r <= 3 else p3 - cur_w if reg_data at (p3 - cur_w) != "#" else p3) if state == 72
+  (0 if num_r <= 3 else p3 + 1 if reg_data at (p3 + 1) != "#" else p3) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 3 else p3 + cur_w if reg_data at (p3 + cur_w) != "#" else p3) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 3 else p3 - 1 if reg_data at (p3 - 1) != "#" else p3) if state == 76 and a_init == 0 and dir == 2
+}
+planet np4 orbits 1 mass 0 {
+  r_start4 if state == 70
+  (0 if num_r <= 4 else p4 - cur_w if reg_data at (p4 - cur_w) != "#" else p4) if state == 72
+  (0 if num_r <= 4 else p4 + 1 if reg_data at (p4 + 1) != "#" else p4) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 4 else p4 + cur_w if reg_data at (p4 + cur_w) != "#" else p4) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 4 else p4 - 1 if reg_data at (p4 - 1) != "#" else p4) if state == 76 and a_init == 0 and dir == 2
+}
+planet np5 orbits 1 mass 0 {
+  r_start5 if state == 70
+  (0 if num_r <= 5 else p5 - cur_w if reg_data at (p5 - cur_w) != "#" else p5) if state == 72
+  (0 if num_r <= 5 else p5 + 1 if reg_data at (p5 + 1) != "#" else p5) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 5 else p5 + cur_w if reg_data at (p5 + cur_w) != "#" else p5) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 5 else p5 - 1 if reg_data at (p5 - 1) != "#" else p5) if state == 76 and a_init == 0 and dir == 2
+}
+planet np6 orbits 1 mass 0 {
+  r_start6 if state == 70
+  (0 if num_r <= 6 else p6 - cur_w if reg_data at (p6 - cur_w) != "#" else p6) if state == 72
+  (0 if num_r <= 6 else p6 + 1 if reg_data at (p6 + 1) != "#" else p6) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 6 else p6 + cur_w if reg_data at (p6 + cur_w) != "#" else p6) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 6 else p6 - 1 if reg_data at (p6 - 1) != "#" else p6) if state == 76 and a_init == 0 and dir == 2
+}
+planet np7 orbits 1 mass 0 {
+  r_start7 if state == 70
+  (0 if num_r <= 7 else p7 - cur_w if reg_data at (p7 - cur_w) != "#" else p7) if state == 72
+  (0 if num_r <= 7 else p7 + 1 if reg_data at (p7 + 1) != "#" else p7) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 7 else p7 + cur_w if reg_data at (p7 + cur_w) != "#" else p7) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 7 else p7 - 1 if reg_data at (p7 - 1) != "#" else p7) if state == 76 and a_init == 0 and dir == 2
+}
+planet np8 orbits 1 mass 0 {
+  r_start8 if state == 70
+  (0 if num_r <= 8 else p8 - cur_w if reg_data at (p8 - cur_w) != "#" else p8) if state == 72
+  (0 if num_r <= 8 else p8 + 1 if reg_data at (p8 + 1) != "#" else p8) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 8 else p8 + cur_w if reg_data at (p8 + cur_w) != "#" else p8) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 8 else p8 - 1 if reg_data at (p8 - 1) != "#" else p8) if state == 76 and a_init == 0 and dir == 2
+}
+planet np9 orbits 1 mass 0 {
+  r_start9 if state == 70
+  (0 if num_r <= 9 else p9 - cur_w if reg_data at (p9 - cur_w) != "#" else p9) if state == 72
+  (0 if num_r <= 9 else p9 + 1 if reg_data at (p9 + 1) != "#" else p9) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 9 else p9 + cur_w if reg_data at (p9 + cur_w) != "#" else p9) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 9 else p9 - 1 if reg_data at (p9 - 1) != "#" else p9) if state == 76 and a_init == 0 and dir == 2
+}
+planet np10 orbits 1 mass 0 {
+  r_start10 if state == 70
+  (0 if num_r <= 10 else p10 - cur_w if reg_data at (p10 - cur_w) != "#" else p10) if state == 72
+  (0 if num_r <= 10 else p10 + 1 if reg_data at (p10 + 1) != "#" else p10) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 10 else p10 + cur_w if reg_data at (p10 + cur_w) != "#" else p10) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 10 else p10 - 1 if reg_data at (p10 - 1) != "#" else p10) if state == 76 and a_init == 0 and dir == 2
+}
+planet np11 orbits 1 mass 0 {
+  r_start11 if state == 70
+  (0 if num_r <= 11 else p11 - cur_w if reg_data at (p11 - cur_w) != "#" else p11) if state == 72
+  (0 if num_r <= 11 else p11 + 1 if reg_data at (p11 + 1) != "#" else p11) if state == 76 and a_init == 0 and dir == 0
+  (0 if num_r <= 11 else p11 + cur_w if reg_data at (p11 + cur_w) != "#" else p11) if state == 76 and a_init == 0 and dir == 1
+  (0 if num_r <= 11 else p11 - 1 if reg_data at (p11 - 1) != "#" else p11) if state == 76 and a_init == 0 and dir == 2
+}
+
+-- Group-of-4 heuristic cell lookups (state 74: reads req0..3 for robots 4*grp..4*grp+3).
+planet u0a orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8))) + 10 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 1)) + (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 2)) if state == 74
+}
+planet u0b orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9))) + 10 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 1)) + (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 2)) if state == 74
+}
+planet u0c orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10))) + 10 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 1)) + (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 2)) if state == 74
+}
+planet u0d orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11))) + 10 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 1)) + (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 2)) if state == 74
+}
+
+planet u1a orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 3)) + 10 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 4)) + (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 5)) if state == 74
+}
+planet u1b orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 3)) + 10 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 4)) + (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 5)) if state == 74
+}
+planet u1c orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 3)) + 10 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 4)) + (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 5)) if state == 74
+}
+planet u1d orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 3)) + 10 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 4)) + (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 5)) if state == 74
+}
+
+planet u2a orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 6)) + 10 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 7)) + (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 8)) if state == 74
+}
+planet u2b orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 6)) + 10 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 7)) + (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 8)) if state == 74
+}
+planet u2c orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 6)) + 10 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 7)) + (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 8)) if state == 74
+}
+planet u2d orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 6)) + 10 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 7)) + (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 8)) if state == 74
+}
+
+planet u3a orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 9)) + 10 * (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 10)) + (digits of cell_tbl at (18 * (np0 if grp == 0 else np4 if grp == 1 else np8) + 11)) if state == 74
+}
+planet u3b orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 9)) + 10 * (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 10)) + (digits of cell_tbl at (18 * (np1 if grp == 0 else np5 if grp == 1 else np9) + 11)) if state == 74
+}
+planet u3c orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 9)) + 10 * (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 10)) + (digits of cell_tbl at (18 * (np2 if grp == 0 else np6 if grp == 1 else np10) + 11)) if state == 74
+}
+planet u3d orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 9)) + 10 * (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 10)) + (digits of cell_tbl at (18 * (np3 if grp == 0 else np7 if grp == 1 else np11) + 11)) if state == 74
+}
+
+-- Anchor indices and side depths for robots 0..2 (only read when num_r <= 3).
+planet a0 orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * np0 + 12)) + 10 * (digits of cell_tbl at (18 * np0 + 13)) + (digits of cell_tbl at (18 * np0 + 14)) if state == 74 and grp == 0 and num_r <= 3
+}
+planet s0 orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * np0 + 15)) + 10 * (digits of cell_tbl at (18 * np0 + 16)) + (digits of cell_tbl at (18 * np0 + 17)) if state == 74 and grp == 0 and num_r <= 3
+}
+planet a1 orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * np1 + 12)) + 10 * (digits of cell_tbl at (18 * np1 + 13)) + (digits of cell_tbl at (18 * np1 + 14)) if state == 74 and grp == 0 and num_r <= 3
+}
+planet s1 orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * np1 + 15)) + 10 * (digits of cell_tbl at (18 * np1 + 16)) + (digits of cell_tbl at (18 * np1 + 17)) if state == 74 and grp == 0 and num_r <= 3
+}
+planet a2 orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * np2 + 12)) + 10 * (digits of cell_tbl at (18 * np2 + 13)) + (digits of cell_tbl at (18 * np2 + 14)) if state == 74 and grp == 0 and num_r == 3
+}
+planet s2 orbits 1 mass 0 {
+  100 * (digits of cell_tbl at (18 * np2 + 15)) + 10 * (digits of cell_tbl at (18 * np2 + 16)) + (digits of cell_tbl at (18 * np2 + 17)) if state == 74 and grp == 0 and num_r == 3
+}
+
+-- Child 4-digit concatenated state key built incrementally across groups.
+planet b_key orbits 1 mass "" {
+  "" if state == 70 or state == 72 or (state == 76 and a_init == 0 and dir < 3)
+  b_key + ("{((np0 if grp == 0 else np4 if grp == 1 else np8) - (np0 if grp == 0 else np4 if grp == 1 else np8) % 1000) / 1000}{((np0 if grp == 0 else np4 if grp == 1 else np8) % 1000 - (np0 if grp == 0 else np4 if grp == 1 else np8) % 100) / 100}{((np0 if grp == 0 else np4 if grp == 1 else np8) % 100 - (np0 if grp == 0 else np4 if grp == 1 else np8) % 10) / 10}{(np0 if grp == 0 else np4 if grp == 1 else np8) % 10}" if 4 * grp < num_r else "") + ("{((np1 if grp == 0 else np5 if grp == 1 else np9) - (np1 if grp == 0 else np5 if grp == 1 else np9) % 1000) / 1000}{((np1 if grp == 0 else np5 if grp == 1 else np9) % 1000 - (np1 if grp == 0 else np5 if grp == 1 else np9) % 100) / 100}{((np1 if grp == 0 else np5 if grp == 1 else np9) % 100 - (np1 if grp == 0 else np5 if grp == 1 else np9) % 10) / 10}{(np1 if grp == 0 else np5 if grp == 1 else np9) % 10}" if 4 * grp + 1 < num_r else "") + ("{((np2 if grp == 0 else np6 if grp == 1 else np10) - (np2 if grp == 0 else np6 if grp == 1 else np10) % 1000) / 1000}{((np2 if grp == 0 else np6 if grp == 1 else np10) % 1000 - (np2 if grp == 0 else np6 if grp == 1 else np10) % 100) / 100}{((np2 if grp == 0 else np6 if grp == 1 else np10) % 100 - (np2 if grp == 0 else np6 if grp == 1 else np10) % 10) / 10}{(np2 if grp == 0 else np6 if grp == 1 else np10) % 10}" if 4 * grp + 2 < num_r else "") + ("{((np3 if grp == 0 else np7 if grp == 1 else np11) - (np3 if grp == 0 else np7 if grp == 1 else np11) % 1000) / 1000}{((np3 if grp == 0 else np7 if grp == 1 else np11) % 1000 - (np3 if grp == 0 else np7 if grp == 1 else np11) % 100) / 100}{((np3 if grp == 0 else np7 if grp == 1 else np11) % 100 - (np3 if grp == 0 else np7 if grp == 1 else np11) % 10) / 10}{(np3 if grp == 0 else np7 if grp == 1 else np11) % 10}" if 4 * grp + 3 < num_r else "") if state == 74
+}
+
+-- Running directional maxima across all robots (state 75).
+planet b_m0 orbits 1 mass 0 {
+  0 if state == 70 or state == 72 or (state == 76 and a_init == 0 and dir < 3)
+  (b_m0 if b_m0 >= u0a and b_m0 >= u0b and b_m0 >= u0c and b_m0 >= u0d else u0a if u0a >= u0b and u0a >= u0c and u0a >= u0d else u0b if u0b >= u0c and u0b >= u0d else u0c if u0c >= u0d else u0d) if state == 75
+}
+planet b_m1 orbits 1 mass 0 {
+  0 if state == 70 or state == 72 or (state == 76 and a_init == 0 and dir < 3)
+  (b_m1 if b_m1 >= u1a and b_m1 >= u1b and b_m1 >= u1c and b_m1 >= u1d else u1a if u1a >= u1b and u1a >= u1c and u1a >= u1d else u1b if u1b >= u1c and u1b >= u1d else u1c if u1c >= u1d else u1d) if state == 75
+}
+planet b_m2 orbits 1 mass 0 {
+  0 if state == 70 or state == 72 or (state == 76 and a_init == 0 and dir < 3)
+  (b_m2 if b_m2 >= u2a and b_m2 >= u2b and b_m2 >= u2c and b_m2 >= u2d else u2a if u2a >= u2b and u2a >= u2c and u2a >= u2d else u2b if u2b >= u2c and u2b >= u2d else u2c if u2c >= u2d else u2d) if state == 75
+}
+planet b_m3 orbits 1 mass 0 {
+  0 if state == 70 or state == 72 or (state == 76 and a_init == 0 and dir < 3)
+  (b_m3 if b_m3 >= u3a and b_m3 >= u3b and b_m3 >= u3c and b_m3 >= u3d else u3a if u3a >= u3b and u3a >= u3c and u3a >= u3d else u3b if u3b >= u3c and u3b >= u3d else u3c if u3c >= u3d else u3d) if state == 75
+}
+
+-- Pairwise SCS+side lower bounds (computed on final group tick of state 75 when num_r <= 3).
+planet b_s01a orbits 1 mass 0 {
+  0 if state == 1
+  (s0 + 100 * (digits of dp01 at (3 * (a0 * (r_len1 + 1) + (a1 + (s0 - s1 if s0 > s1 else 0) if a1 + (s0 - s1 if s0 > s1 else 0) < r_len1 else r_len1)))) + 10 * (digits of dp01 at (3 * (a0 * (r_len1 + 1) + (a1 + (s0 - s1 if s0 > s1 else 0) if a1 + (s0 - s1 if s0 > s1 else 0) < r_len1 else r_len1)) + 1)) + (digits of dp01 at (3 * (a0 * (r_len1 + 1) + (a1 + (s0 - s1 if s0 > s1 else 0) if a1 + (s0 - s1 if s0 > s1 else 0) < r_len1 else r_len1)) + 2)) if num_r <= 3 else 0) if state == 75 and 4 * (grp + 1) >= num_r
+}
+planet b_s01b orbits 1 mass 0 {
+  0 if state == 1
+  (s1 + 100 * (digits of dp01 at (3 * ((a0 + (s1 - s0 if s1 > s0 else 0) if a0 + (s1 - s0 if s1 > s0 else 0) < r_len0 else r_len0) * (r_len1 + 1) + a1))) + 10 * (digits of dp01 at (3 * ((a0 + (s1 - s0 if s1 > s0 else 0) if a0 + (s1 - s0 if s1 > s0 else 0) < r_len0 else r_len0) * (r_len1 + 1) + a1) + 1)) + (digits of dp01 at (3 * ((a0 + (s1 - s0 if s1 > s0 else 0) if a0 + (s1 - s0 if s1 > s0 else 0) < r_len0 else r_len0) * (r_len1 + 1) + a1) + 2)) if num_r <= 3 else 0) if state == 75 and 4 * (grp + 1) >= num_r
+}
+planet b_s02a orbits 1 mass 0 {
+  0 if state == 1
+  (s0 + 100 * (digits of dp02 at (3 * (a0 * (r_len2 + 1) + (a2 + (s0 - s2 if s0 > s2 else 0) if a2 + (s0 - s2 if s0 > s2 else 0) < r_len2 else r_len2)))) + 10 * (digits of dp02 at (3 * (a0 * (r_len2 + 1) + (a2 + (s0 - s2 if s0 > s2 else 0) if a2 + (s0 - s2 if s0 > s2 else 0) < r_len2 else r_len2)) + 1)) + (digits of dp02 at (3 * (a0 * (r_len2 + 1) + (a2 + (s0 - s2 if s0 > s2 else 0) if a2 + (s0 - s2 if s0 > s2 else 0) < r_len2 else r_len2)) + 2)) if num_r == 3 else 0) if state == 75 and 4 * (grp + 1) >= num_r
+}
+planet b_s02b orbits 1 mass 0 {
+  0 if state == 1
+  (s2 + 100 * (digits of dp02 at (3 * ((a0 + (s2 - s0 if s2 > s0 else 0) if a0 + (s2 - s0 if s2 > s0 else 0) < r_len0 else r_len0) * (r_len2 + 1) + a2))) + 10 * (digits of dp02 at (3 * ((a0 + (s2 - s0 if s2 > s0 else 0) if a0 + (s2 - s0 if s2 > s0 else 0) < r_len0 else r_len0) * (r_len2 + 1) + a2) + 1)) + (digits of dp02 at (3 * ((a0 + (s2 - s0 if s2 > s0 else 0) if a0 + (s2 - s0 if s2 > s0 else 0) < r_len0 else r_len0) * (r_len2 + 1) + a2) + 2)) if num_r == 3 else 0) if state == 75 and 4 * (grp + 1) >= num_r
+}
+planet b_s12a orbits 1 mass 0 {
+  0 if state == 1
+  (s1 + 100 * (digits of dp12 at (3 * (a1 * (r_len2 + 1) + (a2 + (s1 - s2 if s1 > s2 else 0) if a2 + (s1 - s2 if s1 > s2 else 0) < r_len2 else r_len2)))) + 10 * (digits of dp12 at (3 * (a1 * (r_len2 + 1) + (a2 + (s1 - s2 if s1 > s2 else 0) if a2 + (s1 - s2 if s1 > s2 else 0) < r_len2 else r_len2)) + 1)) + (digits of dp12 at (3 * (a1 * (r_len2 + 1) + (a2 + (s1 - s2 if s1 > s2 else 0) if a2 + (s1 - s2 if s1 > s2 else 0) < r_len2 else r_len2)) + 2)) if num_r == 3 else 0) if state == 75 and 4 * (grp + 1) >= num_r
+}
+planet b_s12b orbits 1 mass 0 {
+  0 if state == 1
+  (s2 + 100 * (digits of dp12 at (3 * ((a1 + (s2 - s1 if s2 > s1 else 0) if a1 + (s2 - s1 if s2 > s1 else 0) < r_len1 else r_len1) * (r_len2 + 1) + a2))) + 10 * (digits of dp12 at (3 * ((a1 + (s2 - s1 if s2 > s1 else 0) if a1 + (s2 - s1 if s2 > s1 else 0) < r_len1 else r_len1) * (r_len2 + 1) + a2) + 1)) + (digits of dp12 at (3 * ((a1 + (s2 - s1 if s2 > s1 else 0) if a1 + (s2 - s1 if s2 > s1 else 0) < r_len1 else r_len1) * (r_len2 + 1) + a2) + 2)) if num_r == 3 else 0) if state == 75 and 4 * (grp + 1) >= num_r
+}
+
+-- Child hash bucket (0..15) and closed-set check on final group tick of state 75.
+planet b_hash orbits 1 mass 0 {
+  (np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16 if state == 75 and 4 * (grp + 1) >= num_r
+}
+
+planet n_closed orbits 1 mass 0 {
+  (1 if ((v0 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 0 else v1 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 1 else v2 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 2 else v3 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 3 else v4 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 4 else v5 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 5 else v6 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 6 else v7 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 7 else v8 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 8 else v9 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 9 else v10 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 10 else v11 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 11 else v12 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 12 else v13 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 13 else v14 if ((np0 * 3 + np1 * 5 + np2 * 7 + np3 * 11 + np4 * 13 + np5 * 17 + np6 * 19 + np7 * 23 + np8 * 29 + np9 * 31 + np10 * 37 + np11 * 41 + ((np0 - np0 % 16) / 16) * 5 + ((np1 - np1 % 16) / 16) * 7) % 16) == 14 else v15) after ",{b_key},") != "" else 0) if state == 75 and 4 * (grp + 1) >= num_r
+}
+
+-- Three sliding LIFO open-set buckets: q0 (f = fCur), q1 (fCur + 1), q2 (fCur + 2).
+planet q0 orbits 1 mass "" {
+  "" if state == 1
+  q1 if state == 71 and q0 == ""
+  q0 after "|" if state == 71 and q0 != ""
+  "000{(b_hash - b_hash % 10) / 10}{b_hash % 10}{b_key}|" if state == 76 and a_init == 1
+  "{((cur_g + 1) - (cur_g + 1) % 100) / 100}{((cur_g + 1) % 100 - (cur_g + 1) % 10) / 10}{(cur_g + 1) % 10}{(b_hash - b_hash % 10) / 10}{b_hash % 10}{b_key}|{q0}" if state == 76 and a_init == 0 and n_closed == 0 and (cur_g + 1) + (b_m0 + b_m1 + b_m2 + b_m3 if (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12b else b_s01a if b_s01a >= b_s01b and b_s01a >= b_s02a and b_s01a >= b_s02b and b_s01a >= b_s12a and b_s01a >= b_s12b else b_s01b if b_s01b >= b_s02a and b_s01b >= b_s02b and b_s01b >= b_s12a and b_s01b >= b_s12b else b_s02a if b_s02a >= b_s02b and b_s02a >= b_s12a and b_s02a >= b_s12b else b_s02b if b_s02b >= b_s12a and b_s02b >= b_s12b else b_s12a if b_s12a >= b_s12b else b_s12b) <= fCur
+}
+
+planet q1 orbits 1 mass "" {
+  "" if state == 1
+  q2 if state == 71 and q0 == ""
+  "{((cur_g + 1) - (cur_g + 1) % 100) / 100}{((cur_g + 1) % 100 - (cur_g + 1) % 10) / 10}{(cur_g + 1) % 10}{(b_hash - b_hash % 10) / 10}{b_hash % 10}{b_key}|{q1}" if state == 76 and a_init == 0 and n_closed == 0 and (cur_g + 1) + (b_m0 + b_m1 + b_m2 + b_m3 if (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12b else b_s01a if b_s01a >= b_s01b and b_s01a >= b_s02a and b_s01a >= b_s02b and b_s01a >= b_s12a and b_s01a >= b_s12b else b_s01b if b_s01b >= b_s02a and b_s01b >= b_s02b and b_s01b >= b_s12a and b_s01b >= b_s12b else b_s02a if b_s02a >= b_s02b and b_s02a >= b_s12a and b_s02a >= b_s12b else b_s02b if b_s02b >= b_s12a and b_s02b >= b_s12b else b_s12a if b_s12a >= b_s12b else b_s12b) == fCur + 1
+}
+
+planet q2 orbits 1 mass "" {
+  "" if state == 1 or (state == 71 and q0 == "")
+  "{((cur_g + 1) - (cur_g + 1) % 100) / 100}{((cur_g + 1) % 100 - (cur_g + 1) % 10) / 10}{(cur_g + 1) % 10}{(b_hash - b_hash % 10) / 10}{b_hash % 10}{b_key}|{q2}" if state == 76 and a_init == 0 and n_closed == 0 and (cur_g + 1) + (b_m0 + b_m1 + b_m2 + b_m3 if (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s01b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s02b and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12a and (b_m0 + b_m1 + b_m2 + b_m3) >= b_s12b else b_s01a if b_s01a >= b_s01b and b_s01a >= b_s02a and b_s01a >= b_s02b and b_s01a >= b_s12a and b_s01a >= b_s12b else b_s01b if b_s01b >= b_s02a and b_s01b >= b_s02b and b_s01b >= b_s12a and b_s01b >= b_s12b else b_s02a if b_s02a >= b_s02b and b_s02a >= b_s12a and b_s02a >= b_s12b else b_s02b if b_s02b >= b_s12a and b_s02b >= b_s12b else b_s12a if b_s12a >= b_s12b else b_s12b) >= fCur + 2
+}
+
+-- 16-way sharded closed set (each starts with ",#" so ",key," is never at end-of-string).
+planet v0 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v0}" if state == 72 and cur_hash == 0 and cur_key != goal_key and (v0 after ",{cur_key},") == ""
+}
+planet v1 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v1}" if state == 72 and cur_hash == 1 and cur_key != goal_key and (v1 after ",{cur_key},") == ""
+}
+planet v2 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v2}" if state == 72 and cur_hash == 2 and cur_key != goal_key and (v2 after ",{cur_key},") == ""
+}
+planet v3 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v3}" if state == 72 and cur_hash == 3 and cur_key != goal_key and (v3 after ",{cur_key},") == ""
+}
+planet v4 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v4}" if state == 72 and cur_hash == 4 and cur_key != goal_key and (v4 after ",{cur_key},") == ""
+}
+planet v5 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v5}" if state == 72 and cur_hash == 5 and cur_key != goal_key and (v5 after ",{cur_key},") == ""
+}
+planet v6 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v6}" if state == 72 and cur_hash == 6 and cur_key != goal_key and (v6 after ",{cur_key},") == ""
+}
+planet v7 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v7}" if state == 72 and cur_hash == 7 and cur_key != goal_key and (v7 after ",{cur_key},") == ""
+}
+planet v8 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v8}" if state == 72 and cur_hash == 8 and cur_key != goal_key and (v8 after ",{cur_key},") == ""
+}
+planet v9 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v9}" if state == 72 and cur_hash == 9 and cur_key != goal_key and (v9 after ",{cur_key},") == ""
+}
+planet v10 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v10}" if state == 72 and cur_hash == 10 and cur_key != goal_key and (v10 after ",{cur_key},") == ""
+}
+planet v11 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v11}" if state == 72 and cur_hash == 11 and cur_key != goal_key and (v11 after ",{cur_key},") == ""
+}
+planet v12 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v12}" if state == 72 and cur_hash == 12 and cur_key != goal_key and (v12 after ",{cur_key},") == ""
+}
+planet v13 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v13}" if state == 72 and cur_hash == 13 and cur_key != goal_key and (v13 after ",{cur_key},") == ""
+}
+planet v14 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v14}" if state == 72 and cur_hash == 14 and cur_key != goal_key and (v14 after ",{cur_key},") == ""
+}
+planet v15 orbits 1 mass ",#" {
+  ",#" if state == 1
+  ",{cur_key}{v15}" if state == 72 and cur_hash == 15 and cur_key != goal_key and (v15 after ",{cur_key},") == ""
+}
+
+-- ===================== OUTPUT =====================
+
+planet finish orbits 1 {
+  say "part 1: {part1}" if state == 9
+  say "part 2: {part2}" if state == 9
+  collapse if state == 9
+}
