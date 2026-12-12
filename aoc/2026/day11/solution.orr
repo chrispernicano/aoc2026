@@ -1,0 +1,171 @@
+-- Advent of Code 2026 Day 11: Sprawling Warehouse
+--
+-- Part 1: Simulates the single-accumulator logistics software starting from
+--   acc = 2026 and reports the resulting location ID.
+--
+-- Part 2: Counts how many integer inputs x produce output 2026.
+--   Instead of inverting backwards (which splits into ~85,000 intervals), we
+--   propagate the forward multiplicity function m(v) = |{x : f(x) = v}|.
+--   Because m starts as the constant function m_0(v) = 1 everywhere, it stays
+--   piecewise constant and is represented exactly by:
+--     m(v) = base + sum_{p <= v} d
+--   where `base` is lim_{v -> -inf} m(v) and `jumps` is an unsorted list of
+--   (p, d) step-function terms d * [v >= p] encoded as "p,d|...".
+--   By linearity of the pushforward operator f_*, every instruction maps each
+--   existing jump in O(1) and adds at most 2 new jumps — no sorting, merging,
+--   or infinity sentinels required (only 184 jumps at the end of the real input).
+--
+-- Phases:
+--   0: Ingest comets into encoded instruction queue `prog` and run Part 1 `acc`.
+--   1: Pop the next instruction (cur_k, cur_x, cur_y) from `prog`, or start phase 3.
+--   2: Stream `jumps` through a 1-tick pipeline to transform them into `next_jumps`,
+--      then finalize `base` and append up to 2 new jumps.
+--   3: Stream final `jumps` to evaluate ans2 = base + sum_{p <= 2026} d, print
+--      both answers, and collapse.
+
+sky from 1 to forever
+
+-- Controller planet tracking the current phase (0..3).
+planet phase orbits 1 mass 0 {
+  -- Phase 0 -> 1 after the final comet has been appended to `prog`.
+  1 if phase == 0 and tick == comets + 1
+
+  -- Phase 1 -> 2 when another instruction is popped; 1 -> 3 when `prog` is empty.
+  2 if phase == 1 and prog != ""
+  3 if phase == 1 and prog == ""
+
+  -- Phase 2 -> 1 once all jumps have finished streaming and the step is finalized.
+  1 if phase == 2 and jumps == "" and has_j == 0
+
+  -- Phase 3 ends when all final jumps have been summed into `ans2`.
+  say "part 1: {acc}" if phase == 3 and jumps == "" and has_j == 0
+  say "part 2: {ans2}" if phase == 3 and jumps == "" and has_j == 0
+  collapse if phase == 3 and jumps == "" and has_j == 0
+}
+
+-- ============================================================================
+-- Phase 0: Comet instruction decoder & Part 1 simulator
+--   Instruction kind codes:
+--     1: acc = acc + X
+--     2: acc = X - acc
+--     3: acc = acc + X if acc < Y
+--     4: acc = acc + X if acc > Y
+--     5: acc = X - acc if acc < Y
+--     6: acc = X - acc if acc > Y
+-- ============================================================================
+
+planet in_k orbits 1 mass 0 {
+  1 if tick <= comets and comet begins "acc = acc + " and (comet after " if ") == ""
+  2 if tick <= comets and not (comet begins "acc = acc + ") and (comet after " if ") == ""
+  3 if tick <= comets and comet begins "acc = acc + " and (comet after " if acc < ") != ""
+  4 if tick <= comets and comet begins "acc = acc + " and (comet after " if acc > ") != ""
+  5 if tick <= comets and not (comet begins "acc = acc + ") and (comet after " if acc < ") != ""
+  6 if tick <= comets and not (comet begins "acc = acc + ") and (comet after " if acc > ") != ""
+}
+
+-- Signed X operand of the incoming comet (check `begins "-"` since `digits of` is unsigned).
+planet in_x orbits 1 mass 0 {
+  (-(digits of (comet after "acc = acc + ")) if (comet after "acc = acc + ") begins "-" else digits of (comet after "acc = acc + ")) if tick <= comets and comet begins "acc = acc + "
+  (-(digits of (comet after "acc = ")) if (comet after "acc = ") begins "-" else digits of (comet after "acc = ")) if tick <= comets and not (comet begins "acc = acc + ")
+}
+
+-- Signed Y threshold of the incoming comet (0 for unconditional instructions).
+planet in_y orbits 1 mass 0 {
+  0 if tick <= comets and (comet after " if ") == ""
+  (-(digits of (comet after " if acc < ")) if (comet after " if acc < ") begins "-" else digits of (comet after " if acc < ")) if tick <= comets and (comet after " if acc < ") != ""
+  (-(digits of (comet after " if acc > ")) if (comet after " if acc > ") begins "-" else digits of (comet after " if acc > ")) if tick <= comets and (comet after " if acc > ") != ""
+}
+
+-- Part 1 accumulator register (initialized to item 2026).
+-- Updates 1 tick behind the comet decoder (ticks 2..comets + 1).
+planet acc orbits 1 mass 2026 {
+  acc + in_x if phase == 0 and tick >= 2 and tick <= comets + 1 and (in_k == 1 or (in_k == 3 and acc < in_y) or (in_k == 4 and acc > in_y))
+  in_x - acc if phase == 0 and tick >= 2 and tick <= comets + 1 and (in_k == 2 or (in_k == 5 and acc < in_y) or (in_k == 6 and acc > in_y))
+}
+
+-- Encoded instruction queue: "k,x,y|k,x,y|..."
+planet prog orbits 1 mass "" {
+  "{prog}{in_k},{in_x},{in_y}|" if phase == 0 and tick >= 2 and tick <= comets + 1
+  prog after "|" if phase == 1 and prog != ""
+}
+
+-- ============================================================================
+-- Phase 1 & 2: Forward multiplicity pushforward for Part 2
+-- ============================================================================
+
+-- Current instruction fields popped from `prog` during phase 1.
+planet cur_k orbits 1 mass 0 {
+  digits of prog if phase == 1 and prog != ""
+}
+
+planet cur_x orbits 1 mass 0 {
+  (-(digits of (prog after ",")) if (prog after ",") begins "-" else digits of (prog after ",")) if phase == 1 and prog != ""
+}
+
+planet cur_y orbits 1 mass 0 {
+  (-(digits of ((prog after ",") after ",")) if ((prog after ",") after ",") begins "-" else digits of ((prog after ",") after ",")) if phase == 1 and prog != ""
+}
+
+-- Baseline multiplicity at -infinity: m_0(v) = 1 for all integers v.
+planet base orbits 1 mass 1 {
+  s_all if phase == 2 and jumps == "" and has_j == 0 and cur_k == 2
+  0 if phase == 2 and jumps == "" and has_j == 0 and cur_k == 5
+  base + s_all if phase == 2 and jumps == "" and has_j == 0 and cur_k == 6
+}
+
+-- Active jump queue "p,d|..." being drained in phases 2 and 3,
+-- and refilled from `next_jumps` (plus up to 2 new boundary jumps) at the end of phase 2.
+planet jumps orbits 1 mass "" {
+  jumps after "|" if (phase == 2 or phase == 3) and jumps != ""
+  next_jumps if phase == 2 and jumps == "" and has_j == 0 and (cur_k == 1 or cur_k == 2 or s_cut == 0)
+  "{next_jumps}{cur_y},{s_cut}|{cur_y + cur_x},{-s_cut}|" if phase == 2 and jumps == "" and has_j == 0 and cur_k == 3 and s_cut != 0
+  "{next_jumps}{cur_y + 1},{-s_cut}|{cur_y + 1 + cur_x},{s_cut}|" if phase == 2 and jumps == "" and has_j == 0 and cur_k == 4 and s_cut != 0
+  "{next_jumps}{cur_y},{s_cut}|{cur_x - cur_y + 1},{s_cut}|" if phase == 2 and jumps == "" and has_j == 0 and cur_k == 5 and s_cut != 0
+  "{next_jumps}{cur_y + 1},{-s_cut}|{cur_x - cur_y},{-s_cut}|" if phase == 2 and jumps == "" and has_j == 0 and cur_k == 6 and s_cut != 0
+}
+
+-- 1-tick pipeline stage holding the decoded head jump (jp, jd) and valid flag `has_j`.
+planet has_j orbits 1 mass 0 {
+  0 if phase == 1
+  1 if (phase == 2 or phase == 3) and jumps != ""
+  0 if (phase == 2 or phase == 3) and jumps == ""
+}
+
+planet jp orbits 1 mass 0 {
+  (-(digits of jumps) if jumps begins "-" else digits of jumps) if (phase == 2 or phase == 3) and jumps != ""
+}
+
+planet jd orbits 1 mass 0 {
+  (-(digits of (jumps after ",")) if (jumps after ",") begins "-" else digits of (jumps after ",")) if (phase == 2 or phase == 3) and jumps != ""
+}
+
+-- Running sum of m just before the split threshold:
+--   S_{<Y}  = base + sum_{p < Y}  d  (for kinds 3, 5)
+--   S_{<=Y} = base + sum_{p <= Y} d  (for kinds 4, 6)
+planet s_cut orbits 1 mass 0 {
+  base if phase == 1 and prog != ""
+  s_cut + jd if phase == 2 and has_j == 1 and (((cur_k == 3 or cur_k == 5) and jp < cur_y) or ((cur_k == 4 or cur_k == 6) and jp <= cur_y))
+}
+
+-- Running total multiplicity at +infinity: base + sum_{all p} d (for reflections, kinds 2 and 6).
+planet s_all orbits 1 mass 0 {
+  base if phase == 1 and prog != ""
+  s_all + jd if phase == 2 and has_j == 1 and (cur_k == 2 or cur_k == 6)
+}
+
+-- Transformed jump queue built during phase 2 from each streamed (jp, jd).
+planet next_jumps orbits 1 mass "" {
+  "" if phase == 1 and prog != ""
+  "{next_jumps}{jp + cur_x},{jd}|" if phase == 2 and has_j == 1 and (cur_k == 1 or (cur_k == 3 and jp < cur_y) or (cur_k == 4 and jp > cur_y))
+  "{next_jumps}{cur_x - jp + 1},{-jd}|" if phase == 2 and has_j == 1 and (cur_k == 2 or (cur_k == 5 and jp < cur_y) or (cur_k == 6 and jp > cur_y))
+  "{next_jumps}{jp},{jd}|" if phase == 2 and has_j == 1 and ((cur_k == 3 and jp >= cur_y) or (cur_k == 4 and jp <= cur_y) or (cur_k == 5 and jp >= cur_y) or (cur_k == 6 and jp <= cur_y))
+}
+
+-- ============================================================================
+-- Phase 3: Evaluate m(2026) = base + sum_{p <= 2026} d
+-- ============================================================================
+
+planet ans2 orbits 1 mass 0 {
+  base if phase == 1 and prog == ""
+  ans2 + jd if phase == 3 and has_j == 1 and jp <= 2026
+}
