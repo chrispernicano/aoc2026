@@ -1,0 +1,347 @@
+-- Advent of Code 2026 Day 12: Unfathomable Workshop
+--
+-- Every room in mundane mode has a single doorway at the center of each of its
+-- four outer walls (N, S, W, E), and every room's mundane and recursive maps
+-- are cycle-free forests where non-center boundary doorways are isolated dead
+-- ends. Therefore, across all recursive expansion levels L = 0..9:
+--   - Only the 4 center doorways (N=0, S=1, W=2, E=3) can carry paths between
+--     adjacent rooms, summarized by 6 unordered door-pair distances:
+--       0: NS, 1: NW, 2: NE, 3: SW, 4: SE, 5: WE.
+--   - Because each recursive room template has no cycles on its center-door
+--     components, every connected pair (a, b) has a unique simple path through
+--     the K x K grid of subrooms, giving an exact affine recurrence:
+--       D_L(R, p) = (n - 1) + sum_{k=1..n} D_{L-1}(sub_k, pair_k).
+--
+-- Phases:
+--   0: Stream comets to parse all rooms' names, recursive grids, and mundane grids.
+--   1: Run mundane BFS from doors N, S, W in each room to build level-0 distances.
+--   2: Run recursive-grid BFS from center doors N, S, W in each room and backtrack
+--      unique paths to build the linear recurrence formulas.
+--   3: Evaluate the recurrence from level 0 through level 9 (8 recursive expansions)
+--      and report room T's W-to-E distance (pair 5).
+
+sky from 1 to forever
+
+-- ============================================================================
+-- Phase controller (0: parse, 1: mundane BFS, 2: formula BFS, 3: evaluate)
+-- ============================================================================
+
+planet phase orbits 1 mass 0 {
+  1 if phase == 0 and tick == comets
+  2 if phase == 1 and bfs_init == 0 and sub == 0 and q == "" and door_a == 2 and r_idx + 1 == R
+  3 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+
+  say "part 1: " + digits of (cur_tab after "|T5:") if phase == 3 and level == 9
+  collapse if phase == 3 and level == 9
+}
+
+-- ============================================================================
+-- Phase 0: Input parser
+--   Stores room names in `room_names`, flattened KxK recursive grids in
+--   `all_recs`, and flattened KxK mundane grids in `all_muns`.
+-- ============================================================================
+
+-- Sub-mode while reading each room block: 0=idle, 1=recursive grid, 2=mundane grid.
+planet parse_mode orbits 1 mass 0 {
+  1 if phase == 0 and comet begins "Room "
+  2 if phase == 0 and parse_mode == 1 and comet != "" and K > 0 and row_cnt + 1 == K
+  0 if phase == 0 and parse_mode == 2 and comet != "" and row_cnt + 1 == K
+}
+
+planet row_cnt orbits 1 mass 0 {
+  0 if phase == 0 and comet begins "Room "
+  row_cnt + 1 if phase == 0 and (parse_mode == 1 or parse_mode == 2) and comet != "" and (K == 0 or row_cnt + 1 < K)
+  0 if phase == 0 and (parse_mode == 1 or parse_mode == 2) and comet != "" and K > 0 and row_cnt + 1 == K
+}
+
+planet room_names orbits 1 mass "" {
+  "{room_names}{comet at 6}" if phase == 0 and comet begins "Room "
+}
+
+planet R orbits 1 mass 0 {
+  R + 1 if phase == 0 and comet begins "Room "
+}
+
+-- Grid dimension K (detected from the first grid line) and derived geometry.
+planet K orbits 1 mass 0 {
+  length of comet if phase == 0 and parse_mode == 1 and K == 0 and comet != ""
+}
+
+planet K2 orbits 1 mass 0 {
+  K * K if phase == 0 and K > 0 and K2 == 0
+}
+
+planet mid orbits 1 mass 0 {
+  (K - 1) / 2 if phase == 0 and K > 0 and K2 == 0
+}
+
+-- Flattened cell indices of the 4 center doorways (N, S, W, E) in a KxK grid.
+planet d_n orbits 1 mass 0 {
+  (K - 1) / 2 if phase == 0 and K > 0 and K2 == 0
+}
+
+planet d_s orbits 1 mass 0 {
+  (K - 1) * K + (K - 1) / 2 if phase == 0 and K > 0 and K2 == 0
+}
+
+planet d_w orbits 1 mass 0 {
+  ((K - 1) / 2) * K if phase == 0 and K > 0 and K2 == 0
+}
+
+planet d_e orbits 1 mass 0 {
+  ((K - 1) / 2) * K + K - 1 if phase == 0 and K > 0 and K2 == 0
+}
+
+planet all_recs orbits 1 mass "" {
+  "{all_recs}{comet}" if phase == 0 and parse_mode == 1 and comet != ""
+}
+
+planet all_muns orbits 1 mass "" {
+  "{all_muns}{comet}" if phase == 0 and parse_mode == 2 and comet != ""
+}
+
+-- ============================================================================
+-- Shared BFS loop controller for Phase 1 (mundane) and Phase 2 (recursive)
+--   Iterates over r_idx = 0..R-1 and starting door_a = 0 (N), 1 (S), 2 (W).
+--   sub = 0: pop queue head (or start backtracking / advance to next room+door)
+--   sub = 1: evaluate the 4 outgoing moves into ok0..ok3
+--   sub = 2: enqueue valid moves, update vis/par, and record target door hits
+--   sub = 3: (Phase 2 only) backtrack one found target path via `par`
+-- ============================================================================
+
+planet r_idx orbits 1 mass 0 {
+  r_idx + 1 if phase == 1 and bfs_init == 0 and sub == 0 and q == "" and door_a == 2 and r_idx + 1 < R
+  0 if phase == 1 and bfs_init == 0 and sub == 0 and q == "" and door_a == 2 and r_idx + 1 == R
+  r_idx + 1 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 < R
+}
+
+planet door_a orbits 1 mass 0 {
+  door_a + 1 if phase == 1 and bfs_init == 0 and sub == 0 and q == "" and door_a < 2
+  0 if phase == 1 and bfs_init == 0 and sub == 0 and q == "" and door_a == 2
+  door_a + 1 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a < 2
+  0 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2
+}
+
+planet bfs_init orbits 1 mass 1 {
+  0 if (phase == 1 or phase == 2) and bfs_init == 1
+  1 if phase == 1 and bfs_init == 0 and sub == 0 and q == ""
+  1 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == ""
+}
+
+planet sub orbits 1 mass 0 {
+  0 if (phase == 1 or phase == 2) and bfs_init == 1
+  1 if (phase == 1 or phase == 2) and bfs_init == 0 and sub == 0 and q != ""
+  2 if (phase == 1 or phase == 2) and bfs_init == 0 and sub == 1
+  0 if (phase == 1 or phase == 2) and bfs_init == 0 and sub == 2
+  3 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found != ""
+  0 if phase == 2 and sub == 3 and bt_st == start_st
+}
+
+-- Cached room character, flattened grid base offset, and starting BFS state.
+planet r_ch orbits 1 mass "" {
+  room_names at r_idx if (phase == 1 or phase == 2) and bfs_init == 1
+}
+
+planet r_base orbits 1 mass 0 {
+  r_idx * K2 if (phase == 1 or phase == 2) and bfs_init == 1
+}
+
+planet start_st orbits 1 mass 0 {
+  (d_n * 4 if door_a == 0 else d_s * 4 + 1 if door_a == 1 else d_w * 4 + 2) if phase == 2 and bfs_init == 1
+}
+
+-- ============================================================================
+-- BFS queue, visited set, popped node state, and 4-way move flags
+--   Phase 1 queue entries: "cell,dist|"
+--   Phase 2 queue entries: "state|" where state = cell * 4 + in_door
+-- ============================================================================
+
+planet q orbits 1 mass "" {
+  -- Phase 1 init, pop, push
+  "{d_n if door_a == 0 else d_s if door_a == 1 else d_w},0|" if phase == 1 and bfs_init == 1
+  q after "|" if (phase == 1 or phase == 2) and bfs_init == 0 and sub == 0 and q != ""
+  q + ("{cur_cell - K},{cur_d + 1}|" if ok0 == 1 else "") + ("{cur_cell + K},{cur_d + 1}|" if ok1 == 1 else "") + ("{cur_cell - 1},{cur_d + 1}|" if ok2 == 1 else "") + ("{cur_cell + 1},{cur_d + 1}|" if ok3 == 1 else "") if phase == 1 and bfs_init == 0 and sub == 2
+
+  -- Phase 2 init, push
+  "{d_n * 4 if door_a == 0 else d_s * 4 + 1 if door_a == 1 else d_w * 4 + 2}|" if phase == 2 and bfs_init == 1
+  q + ("{(cur_cell - K) * 4 + 1}|" if ok0 == 1 else "") + ("{(cur_cell + K) * 4}|" if ok1 == 1 else "") + ("{(cur_cell - 1) * 4 + 3}|" if ok2 == 1 else "") + ("{(cur_cell + 1) * 4 + 2}|" if ok3 == 1 else "") if phase == 2 and bfs_init == 0 and sub == 2
+}
+
+planet vis orbits 1 mass "" {
+  "|{d_n if door_a == 0 else d_s if door_a == 1 else d_w}|" if phase == 1 and bfs_init == 1
+  vis + ("{cur_cell - K}|" if ok0 == 1 else "") + ("{cur_cell + K}|" if ok1 == 1 else "") + ("{cur_cell - 1}|" if ok2 == 1 else "") + ("{cur_cell + 1}|" if ok3 == 1 else "") if phase == 1 and bfs_init == 0 and sub == 2
+
+  "|{d_n * 4 if door_a == 0 else d_s * 4 + 1 if door_a == 1 else d_w * 4 + 2}|" if phase == 2 and bfs_init == 1
+  vis + ("{(cur_cell - K) * 4 + 1}|" if ok0 == 1 else "") + ("{(cur_cell + K) * 4}|" if ok1 == 1 else "") + ("{(cur_cell - 1) * 4 + 3}|" if ok2 == 1 else "") + ("{(cur_cell + 1) * 4 + 2}|" if ok3 == 1 else "") if phase == 2 and bfs_init == 0 and sub == 2
+}
+
+-- Popped node registers (updated on sub == 0).
+planet cur_st orbits 1 mass 0 {
+  digits of q if phase == 2 and bfs_init == 0 and sub == 0 and q != ""
+}
+
+planet cur_cell orbits 1 mass 0 {
+  digits of q if phase == 1 and bfs_init == 0 and sub == 0 and q != ""
+  ((digits of q) - (digits of q) % 4) / 4 if phase == 2 and bfs_init == 0 and sub == 0 and q != ""
+}
+
+planet cur_in orbits 1 mass 0 {
+  (digits of q) % 4 if phase == 2 and bfs_init == 0 and sub == 0 and q != ""
+}
+
+planet cur_d orbits 1 mass 0 {
+  digits of (q after ",") if phase == 1 and bfs_init == 0 and sub == 0 and q != ""
+}
+
+planet cur_row orbits 1 mass 0 {
+  ((digits of q) - (digits of q) % K) / K if phase == 1 and bfs_init == 0 and sub == 0 and q != ""
+  ((((digits of q) - (digits of q) % 4) / 4) - (((digits of q) - (digits of q) % 4) / 4) % K) / K if phase == 2 and bfs_init == 0 and sub == 0 and q != ""
+}
+
+planet cur_col orbits 1 mass 0 {
+  (digits of q) % K if phase == 1 and bfs_init == 0 and sub == 0 and q != ""
+  (((digits of q) - (digits of q) % 4) / 4) % K if phase == 2 and bfs_init == 0 and sub == 0 and q != ""
+}
+
+planet cur_ch orbits 1 mass "" {
+  all_recs at (r_base + ((digits of q) - (digits of q) % 4) / 4) if phase == 2 and bfs_init == 0 and sub == 0 and q != ""
+}
+
+-- Phase 2 internal connectivity flags (whether cur_in connects to outD in cur_ch at level 0).
+-- Computed on sub == 1 alongside ok0..ok3; used on sub == 2 for target detection.
+planet hit1 orbits 1 mass 0 {
+  1 if phase == 2 and bfs_init == 0 and sub == 1 and door_a == 0 and cur_cell == d_s and cur_in != 1 and (digits of (d0_tab after "|{cur_ch}{0 if cur_in == 0 else cur_in + 1}:")) > 0
+  0 if phase == 2 and bfs_init == 0 and sub == 1 and not (door_a == 0 and cur_cell == d_s and cur_in != 1 and (digits of (d0_tab after "|{cur_ch}{0 if cur_in == 0 else cur_in + 1}:")) > 0)
+}
+
+planet hit2 orbits 1 mass 0 {
+  1 if phase == 2 and bfs_init == 0 and sub == 1 and door_a < 2 and cur_cell == d_w and cur_in != 2 and (digits of (d0_tab after "|{cur_ch}{1 if cur_in == 0 else cur_in + 2}:")) > 0
+  0 if phase == 2 and bfs_init == 0 and sub == 1 and not (door_a < 2 and cur_cell == d_w and cur_in != 2 and (digits of (d0_tab after "|{cur_ch}{1 if cur_in == 0 else cur_in + 2}:")) > 0)
+}
+
+planet hit3 orbits 1 mass 0 {
+  1 if phase == 2 and bfs_init == 0 and sub == 1 and cur_cell == d_e and cur_in != 3 and (digits of (d0_tab after "|{cur_ch}{2 if cur_in == 0 else cur_in + 3}:")) > 0
+  0 if phase == 2 and bfs_init == 0 and sub == 1 and not (cur_cell == d_e and cur_in != 3 and (digits of (d0_tab after "|{cur_ch}{2 if cur_in == 0 else cur_in + 3}:")) > 0)
+}
+
+-- Move validity flags for N (ok0), S (ok1), W (ok2), E (ok3), evaluated on sub == 1.
+planet ok0 orbits 1 mass 0 {
+  (1 if cur_row > 0 and (all_muns at (r_base + cur_cell - K)) == "." and ("{vis}!" after "|{cur_cell - K}|") == "" else 0) if phase == 1 and bfs_init == 0 and sub == 1
+  (1 if cur_row > 0 and cur_in != 0 and (digits of (d0_tab after "|{cur_ch}{cur_in - 1}:")) > 0 and ("{vis}!" after "|{(cur_cell - K) * 4 + 1}|") == "" else 0) if phase == 2 and bfs_init == 0 and sub == 1
+}
+
+planet ok1 orbits 1 mass 0 {
+  (1 if cur_row + 1 < K and (all_muns at (r_base + cur_cell + K)) == "." and ("{vis}!" after "|{cur_cell + K}|") == "" else 0) if phase == 1 and bfs_init == 0 and sub == 1
+  (1 if cur_row + 1 < K and cur_in != 1 and (digits of (d0_tab after "|{cur_ch}{0 if cur_in == 0 else cur_in + 1}:")) > 0 and ("{vis}!" after "|{(cur_cell + K) * 4}|") == "" else 0) if phase == 2 and bfs_init == 0 and sub == 1
+}
+
+planet ok2 orbits 1 mass 0 {
+  (1 if cur_col > 0 and (all_muns at (r_base + cur_cell - 1)) == "." and ("{vis}!" after "|{cur_cell - 1}|") == "" else 0) if phase == 1 and bfs_init == 0 and sub == 1
+  (1 if cur_col > 0 and cur_in != 2 and (digits of (d0_tab after "|{cur_ch}{1 if cur_in == 0 else cur_in + 2}:")) > 0 and ("{vis}!" after "|{(cur_cell - 1) * 4 + 3}|") == "" else 0) if phase == 2 and bfs_init == 0 and sub == 1
+}
+
+planet ok3 orbits 1 mass 0 {
+  (1 if cur_col + 1 < K and (all_muns at (r_base + cur_cell + 1)) == "." and ("{vis}!" after "|{cur_cell + 1}|") == "" else 0) if phase == 1 and bfs_init == 0 and sub == 1
+  (1 if cur_col + 1 < K and cur_in != 3 and (digits of (d0_tab after "|{cur_ch}{2 if cur_in == 0 else cur_in + 3}:")) > 0 and ("{vis}!" after "|{(cur_cell + 1) * 4 + 2}|") == "" else 0) if phase == 2 and bfs_init == 0 and sub == 1
+}
+
+-- ============================================================================
+-- Phase 1 output: Level-0 mundane door-to-door distance table
+--   Format: "|<room_ch><pair>:<dist>|..."
+-- ============================================================================
+
+planet d0_tab orbits 1 mass "|" {
+  "{d0_tab}{r_ch}0:{cur_d}|" if phase == 1 and bfs_init == 0 and sub == 2 and door_a == 0 and cur_cell == d_s
+  "{d0_tab}{r_ch}1:{cur_d}|" if phase == 1 and bfs_init == 0 and sub == 2 and door_a == 0 and cur_cell == d_w
+  "{d0_tab}{r_ch}2:{cur_d}|" if phase == 1 and bfs_init == 0 and sub == 2 and door_a == 0 and cur_cell == d_e
+  "{d0_tab}{r_ch}3:{cur_d}|" if phase == 1 and bfs_init == 0 and sub == 2 and door_a == 1 and cur_cell == d_w
+  "{d0_tab}{r_ch}4:{cur_d}|" if phase == 1 and bfs_init == 0 and sub == 2 and door_a == 1 and cur_cell == d_e
+  "{d0_tab}{r_ch}5:{cur_d}|" if phase == 1 and bfs_init == 0 and sub == 2 and door_a == 2 and cur_cell == d_e
+}
+
+-- ============================================================================
+-- Phase 2 parent table, found-target list, backtracking registers, & formulas
+--   par format: "|<child_st>:<parent_st>,<parent_out>|..."
+--   found format: "<target_b>,<end_st>,<end_out>|..."
+--   formulas format: "<room_ch><pair>=<sub_ch><sub_p>...|..."
+-- ============================================================================
+
+planet par orbits 1 mass "|" {
+  "|" if phase == 2 and bfs_init == 1
+  par + ("{(cur_cell - K) * 4 + 1}:{cur_st},0|" if ok0 == 1 else "") + ("{(cur_cell + K) * 4}:{cur_st},1|" if ok1 == 1 else "") + ("{(cur_cell - 1) * 4 + 3}:{cur_st},2|" if ok2 == 1 else "") + ("{(cur_cell + 1) * 4 + 2}:{cur_st},3|" if ok3 == 1 else "") if phase == 2 and bfs_init == 0 and sub == 2
+}
+
+planet found orbits 1 mass "" {
+  "" if phase == 2 and bfs_init == 1
+  found + ("1,{cur_st},1|" if hit1 == 1 else "") + ("2,{cur_st},2|" if hit2 == 1 else "") + ("3,{cur_st},3|" if hit3 == 1 else "") if phase == 2 and bfs_init == 0 and sub == 2
+  found after "|" if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found != ""
+}
+
+planet bt_b orbits 1 mass 0 {
+  digits of found if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found != ""
+}
+
+planet bt_st orbits 1 mass 0 {
+  digits of (found after ",") if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found != ""
+  digits of (par after "|{bt_st}:") if phase == 2 and sub == 3 and bt_st != start_st
+}
+
+planet bt_out orbits 1 mass 0 {
+  digits of ((found after ",") after ",") if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found != ""
+  digits of ((par after "|{bt_st}:") after ",") if phase == 2 and sub == 3 and bt_st != start_st
+}
+
+planet bt_terms orbits 1 mass "" {
+  "" if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found != ""
+  "{bt_terms}{all_recs at (r_base + (bt_st - bt_st % 4) / 4)}{(bt_st % 4 + bt_out - 1) if (bt_st % 4 == 0 or bt_out == 0) else (bt_st % 4 + bt_out)}" if phase == 2 and sub == 3 and bt_st != start_st
+}
+
+planet formulas orbits 1 mass "" {
+  "{formulas}{r_ch}{(door_a + bt_b - 1) if door_a == 0 else (door_a + bt_b)}={bt_terms}{all_recs at (r_base + (bt_st - bt_st % 4) / 4)}{(bt_st % 4 + bt_out - 1) if (bt_st % 4 == 0 or bt_out == 0) else (bt_st % 4 + bt_out)}|" if phase == 2 and sub == 3 and bt_st == start_st
+}
+
+-- ============================================================================
+-- Phase 3: Iterative recurrence evaluator (level 0 -> level 9)
+--   Streams through `formulas` 1 term (2 chars) per tick:
+--     sum(D_{L-1}(sub_k, pair_k)) + (n - 1) = -1 + sum(D_{L-1}(sub_k, pair_k) + 1)
+-- ============================================================================
+
+planet level orbits 1 mass 0 {
+  0 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+  level + 1 if phase == 3 and level < 9 and f_rem == ""
+}
+
+planet cur_tab orbits 1 mass "|" {
+  d0_tab if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+  next_tab if phase == 3 and level < 9 and f_rem == ""
+}
+
+planet next_tab orbits 1 mass "|" {
+  "|" if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+  "|" if phase == 3 and level < 9 and f_rem == ""
+  "{next_tab}{f_rem at 0}{f_rem at 1}:{f_acc}|" if phase == 3 and level < 9 and f_rem != "" and (f_rem at f_pos) == "|" and f_ok == 1
+}
+
+planet f_rem orbits 1 mass "" {
+  formulas if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+  formulas if phase == 3 and level < 9 and f_rem == ""
+  f_rem after "|" if phase == 3 and level < 9 and f_rem != "" and (f_rem at f_pos) == "|"
+}
+
+planet f_pos orbits 1 mass 3 {
+  3 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+  3 if phase == 3 and level < 9 and (f_rem == "" or (f_rem at f_pos) == "|")
+  f_pos + 2 if phase == 3 and level < 9 and f_rem != "" and (f_rem at f_pos) != "|"
+}
+
+planet f_acc orbits 1 mass -1 {
+  -1 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+  -1 if phase == 3 and level < 9 and (f_rem == "" or (f_rem at f_pos) == "|")
+  f_acc + digits of (cur_tab after "|{f_rem at f_pos}{f_rem at (f_pos + 1)}:") + 1 if phase == 3 and level < 9 and f_rem != "" and (f_rem at f_pos) != "|"
+}
+
+planet f_ok orbits 1 mass 1 {
+  1 if phase == 2 and bfs_init == 0 and sub == 0 and q == "" and found == "" and door_a == 2 and r_idx + 1 == R
+  1 if phase == 3 and level < 9 and (f_rem == "" or (f_rem at f_pos) == "|")
+  0 if phase == 3 and level < 9 and f_rem != "" and (f_rem at f_pos) != "|" and digits of (cur_tab after "|{f_rem at f_pos}{f_rem at (f_pos + 1)}:") == 0
+}
